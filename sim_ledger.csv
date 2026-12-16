@@ -1,3 +1,3 @@
-fecha_co,bloque,timestamp_co,event_id,evento,deporte,casa_1,sel_1,cuota_1,stake_1_cop,casa_2,sel_2,cuota_2,stake_2_cop,margen_pct,ganancia_neta_cop,horas_al_inicio,num_casas,ml_score,estado
-2026-12-15,TARDE,2026-12-15 20:44:40,2b9c57781640f89a366cb84deb8ca152,Tulsa Golden Hurricane vs Kennesaw State Owls,NCAAF,Coolbet,Kennesaw State Owls,2.63,15000,William Hill,Tulsa Golden Hurricane,4.33,9000,63.62,14970,0.0,10,57.257,SIMULADA
-2026-12-15,TARDE,2026-12-15 20:44:40,e57194a2289b9f9bbc6466242a468a0b,Cleveland Cavaliers vs San Antonio Spurs,NBA,MyBookie.ag,Cleveland Cavaliers,2.9,9000,Betfair,San Antonio Spurs,1.73,15000,8.36,1950,0.0,20,11.284,SIMULADA
+fecha_co,bloque,timestamp_co,event_id,evento,deporte,casa_1,sel_1,cuota_1,stake_1_cop,casa_2,sel_2,cuota_2,stake_2_cop,margen_pct,ganancia_neta_cop,horas_al_inicio,num_casas,ml_score,estado,cuota_cierre_1,clv_pct
+2026-12-15,TARDE,2026-12-15 20:44:40,2b9c57781640f89a366cb84deb8ca152,Tulsa Golden Hurricane vs Kennesaw State Owls,NCAAF,Coolbet,Kennesaw State Owls,2.63,15000,William Hill,Tulsa Golden Hurricane,4.33,9000,63.62,14970,0.0,10,57.257,CERRADA,,
+2026-12-15,TARDE,2026-12-15 20:44:40,e57194a2289b9f9bbc6466242a468a0b,Cleveland Cavaliers vs San Antonio Spurs,NBA,MyBookie.ag,Cleveland Cavaliers,2.9,9000,Betfair,San Antonio Spurs,1.73,15000,8.36,1950,0.0,20,11.284,CERRADA,,
