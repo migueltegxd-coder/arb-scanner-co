@@ -1,16 +1,22 @@
-﻿name: Simulador Arbitraje 5 Dias
+name: Simulador Arbitraje 5 Dias
 
 on:
   schedule:
-    - cron: '0 */2 * * *'
+    # Cada 2 horas, minuto 7 (GitHub descarta mas ejecuciones en el minuto 0).
+    - cron: '7 */2 * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: arb-scanner
+  cancel-in-progress: false
+
 jobs:
   scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -20,7 +26,9 @@ jobs:
 
       - run: pip install -r requirements.txt
 
-      - run: python arb_scanner.py
+      # Misma logica V4: ci/run_scanner.py solo llama arb_scanner.main()
+      # y guarda el payload h2h ya descargado (0 creditos extra).
+      - run: python ci/run_scanner.py
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
@@ -31,5 +39,17 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add sim_ledger.csv || true
-          git diff --staged --quiet || git commit -m "sim: nueva apuesta registrada"
-          git push
+          if ! git diff --staged --quiet; then
+            git commit -m "sim: nueva apuesta registrada"
+            for i in 1 2 3; do
+              git pull --rebase origin main && git push && break
+              sleep 5
+            done
+          fi
+
+      - name: Publicar snapshot de cuotas para la app (rama app-data)
+        if: always()
+        continue-on-error: true
+        run: python ci/publish_snapshot.py
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
