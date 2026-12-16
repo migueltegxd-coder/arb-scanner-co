@@ -74,9 +74,9 @@ def fetch_ledger():
     r.raise_for_status()
     return list(csv.DictReader(io.StringIO(r.text)))
 
-def get_risky_value_bets():
+def scan_ev_picks(min_odd, max_odd, min_ev=2.0):
     if not ODDS_API_KEY:
-        return f"\u26a0\ufe0f <b>ERROR DE CONFIGURACI\u00d3N</b>\n{DIV}\nFalta <code>ODDS_API_KEY</code> en Render."
+        return None, None, f"\u26a0\ufe0f <b>ERROR DE CONFIGURACI\u00d3N</b>\n{DIV}\nFalta <code>ODDS_API_KEY</code> en Render."
     try:
         resp = requests.get(
             "https://api.the-odds-api.com/v4/sports/upcoming/odds",
@@ -85,11 +85,10 @@ def get_risky_value_bets():
         )
         resp.raise_for_status()
     except Exception:
-        return f"\u26a0\ufe0f <b>ERROR DE CONEXI\u00d3N</b>\n{DIV}\nNo se pudo consultar the-odds-api."
+        return None, None, f"\u26a0\ufe0f <b>ERROR DE CONEXI\u00d3N</b>\n{DIV}\nNo se pudo consultar the-odds-api."
 
     remaining = resp.headers.get("x-requests-remaining", "?")
     picks = []
-
     for ev in resp.json():
         bms = ev.get("bookmakers", [])
         if len(bms) < 6:
@@ -115,50 +114,96 @@ def get_risky_value_bets():
         ref_odds = [pin_by_out[n] for n in names] if use_pin else [sum(prices_by_out[n]) / len(prices_by_out[n]) for n in names]
         fair_probs = dict(zip(names, devig_power(ref_odds)))
 
+        best_ev_for_ev = None
         for name, (best_odd, book) in best_by_out.items():
             p_fair = fair_probs[name]
             ev_pct = ((p_fair * best_odd) - 1.0) * 100
-            if 2.10 <= best_odd <= 4.50 and ev_pct >= 2.0:
-                kelly_full = ((best_odd * p_fair) - 1.0) / (best_odd - 1.0)
-                kelly_frac = min(max(kelly_full * 0.25, 0.0), 0.03)
-                stake = max(1000, int(round((BANCA_INICIAL * kelly_frac) / 500) * 500))
-                picks.append({
+            if min_odd <= best_odd <= max_odd and ev_pct >= min_ev:
+                item = {
+                    "event_id": ev["id"],
                     "evento": f"{ev['home_team']} vs {ev['away_team']}",
                     "deporte": ev.get("sport_title", "Deporte"),
                     "sel": name, "cuota": best_odd, "casa": book,
-                    "prob": round(p_fair * 100, 1), "ev": round(ev_pct, 1),
-                    "stake": stake, "ref": "Pinnacle" if use_pin else "Consenso",
-                })
+                    "p_fair": p_fair, "prob": round(p_fair * 100, 1), "ev": round(ev_pct, 1),
+                    "ref": "Pinnacle" if use_pin else "Consenso",
+                }
+                if not best_ev_for_ev or item["ev"] > best_ev_for_ev["ev"]:
+                    best_ev_for_ev = item
+        if best_ev_for_ev:
+            picks.append(best_ev_for_ev)
 
     picks.sort(key=lambda x: x["ev"], reverse=True)
+    return picks, remaining, None
+
+def get_risky_value_bets():
+    picks, remaining, err = scan_ev_picks(2.10, 4.50, 2.0)
+    if err:
+        return err
     if not picks:
         return f"\U0001F4ED <b>SIN +EV REALES</b>\n{DIV}\nSin cuotas 2.10\u20134.50 con +EV tras Devig Power.\n<blockquote>\U0001F50B Cr\u00e9ditos API: {remaining}</blockquote>"
 
     lines = [f"\u26a0\ufe0f <b>TOP 3 +EV \u00b7 DEVIG POWER</b>\n{DIV}\n<i>Kelly 0.25x (tope 3% banca)</i>\n"]
     for i, p in enumerate(picks[:3], 1):
-        gan = int(p["stake"] * (p["cuota"] - 1))
+        kelly_full = ((p["cuota"] * p["p_fair"]) - 1.0) / (p["cuota"] - 1.0)
+        stake = max(1000, int(round((BANCA_INICIAL * min(max(kelly_full * 0.25, 0.0), 0.03)) / 500) * 500))
+        gan = int(stake * (p["cuota"] - 1))
         lines.append(
             f"<b>{i}. {sport_icon(p['deporte'])} {p['evento']}</b>\n"
             f"<i>{p['deporte']} \u00b7 Ref: {p['ref']}</i>\n"
             f"\u00b7 \U0001F3AF <b>{p['sel']}</b> @ <code>{p['cuota']}</code> ({p['casa']})\n"
             f"\u00b7 \u26a1 +{p['ev']}% EV | Prob: {p['prob']}%\n"
-            f"\u00b7 \U0001F4B5 Stake Kelly: <code>{cop(p['stake'])}</code> \u2192 +{cop(gan)}"
+            f"\u00b7 \U0001F4B5 Stake Kelly: <code>{cop(stake)}</code> \u2192 +{cop(gan)}"
         )
     lines.append(f"\n<blockquote>\u26a0\ufe0f Riesgo controlado \u00b7 Validar manual\n\U0001F50B Cr\u00e9ditos API: {remaining}</blockquote>")
     return "\n".join(lines)
 
+def get_parlay_ev():
+    picks, remaining, err = scan_ev_picks(1.60, 2.50, 2.0)
+    if err:
+        return err
+    if len(picks) < 2:
+        return (
+            f"\U0001F4ED <b>SIN COMBINADA +EV</b>\n{DIV}\n"
+            f"Se requieren 2 patas independientes (1.60\u20132.50) con EV \u2265 2%.\n"
+            f"<blockquote>No forzamos parlays con vig multiplicado.\n\U0001F50B Cr\u00e9ditos API: {remaining}</blockquote>"
+        )
+    p1, p2 = picks[0], picks[1]
+    cuota_c = round(p1["cuota"] * p2["cuota"], 2)
+    prob_c = round((p1["p_fair"] * p2["p_fair"]) * 100, 1)
+    ev_c = round(((p1["p_fair"] * p1["cuota"]) * (p2["p_fair"] * p2["cuota"]) - 1.0) * 100, 1)
+    stake = 1000
+    gan = int(stake * (cuota_c - 1))
+    return (
+        f"\U0001F525 <b>COMBINADA +EV (2 PATAS)</b>\n{DIV}\n"
+        f"<i>Regla anti-ruina \u00b7 Eventos independientes</i>\n\n"
+        f"1\ufe0f\u20e3 {sport_icon(p1['deporte'])} <b>{p1['evento']}</b>\n"
+        f"   <i>{p1['deporte']}</i> \u00b7 \U0001F3AF <b>{p1['sel']}</b> @ <code>{p1['cuota']}</code> ({p1['casa']})\n"
+        f"   \u26a1 +{p1['ev']}% EV | Prob: {p1['prob']}%\n\n"
+        f"2\ufe0f\u20e3 {sport_icon(p2['deporte'])} <b>{p2['evento']}</b>\n"
+        f"   <i>{p2['deporte']}</i> \u00b7 \U0001F3AF <b>{p2['sel']}</b> @ <code>{p2['cuota']}</code> ({p2['casa']})\n"
+        f"   \u26a1 +{p2['ev']}% EV | Prob: {p2['prob']}%\n\n"
+        f"<pre>{'Cuota Combo:':<13}{cuota_c:>11}\n"
+        f"{'Prob Real:':<13}{f'{prob_c}%':>11}\n"
+        f"{'EV Compuesto:':<13}{f'+{ev_c}%':>11}\n"
+        f"{'Stake Fijo:':<13}{cop(stake):>11}\n"
+        f"{'Ganancia Net:':<13}{'+' + cop(gan):>11}</pre>\n"
+        f"<blockquote>\u26a0\ufe0f M\u00e1x 1 combinada/d\u00eda (1.6% banca)\n\U0001F50B Cr\u00e9ditos API: {remaining}</blockquote>"
+    )
+
 def handle_command(cmd):
     if cmd == "/riesgo":
         return get_risky_value_bets()
+    if cmd == "/combinada":
+        return get_parlay_ev()
 
     if cmd == "/reglas":
         return (
             f"\U0001F4DC <b>REGLAS V4 (ANTI-OVERFITTING)</b>\n{DIV}\n"
             f"\u00b7 Banca prueba: <b>$60.000 COP</b>\n"
             f"\u00b7 Cupo diario: <b>4 apuestas</b> (\U0001F7E0 2 + \U0001F7E3 2)\n"
-            f"\u00b7 Zona segura arb: <b>1.5% \u2013 5.0%</b>\n"
-            f"\u00b7 Ventana horaria: <b>1.5h \u2013 12h</b> (min 6 casas)\n"
-            f"\u00b7 +EV: <b>Devig Power</b> + <b>Kelly 0.25x</b> (tope 3%)\n"
+            f"\u00b7 Zona segura arb: <b>1.5% \u2013 5.0%</b> (1.5h\u201312h)\n"
+            f"\u00b7 +EV Simple: <b>Devig Power</b> + <b>Kelly 0.25x</b>\n"
+            f"\u00b7 Combinada: <b>2 patas +EV</b> (1.60\u20132.50, $1.000)\n"
             f"<blockquote>Validaci\u00f3n por CLV antes de dinero real.</blockquote>"
         )
 
@@ -171,6 +216,7 @@ def handle_command(cmd):
             f"\U0001F4C5 /hoy \u2014 Detalle por deporte de hoy\n"
             f"\U0001F9E0 /ml \u2014 M\u00e9tricas CLV y avance de muestra\n"
             f"\u26a0\ufe0f /riesgo \u2014 Top 3 +EV (Devig Power + Kelly)\n"
+            f"\U0001F525 /combinada \u2014 Parlay 2 patas +EV ($1.000)\n"
             f"\U0001F4DC /reglas \u2014 Par\u00e1metros V4"
         )
 
@@ -266,7 +312,7 @@ def handle_command(cmd):
 
 def main():
     threading.Thread(target=start_health_server, daemon=True).start()
-    print("Bot V4 Cuantitativo activo 24/7...")
+    print("Bot V4 Cuantitativo activo con /combinada...")
     offset = 0
     while True:
         try:
