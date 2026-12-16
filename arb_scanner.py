@@ -3,9 +3,9 @@ import os
 from datetime import datetime, timezone
 import requests
 
-API_KEY = os.environ["ODDS_API_KEY"]
-TG_TOKEN = os.environ["TELEGRAM_TOKEN"]
-TG_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+API_KEY = os.environ["ODDS_API_KEY"].strip()
+TG_TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
+TG_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"].strip()
 
 LEDGER_FILE = "sim_ledger.csv"
 MAX_PER_BOOK_COP = 30000
@@ -22,11 +22,14 @@ PARAMS = {
 
 
 def send_telegram(text: str):
-    requests.post(
-        f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
+    url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
+    r = requests.post(
+        url,
         json={"chat_id": TG_CHAT_ID, "text": text, "parse_mode": "HTML"},
         timeout=15,
     )
+    print(f"[TELEGRAM] HTTP {r.status_code} | Respuesta: {r.text}")
+    r.raise_for_status()
 
 
 def load_seen_events():
@@ -61,10 +64,15 @@ def round_cop(val: float) -> int:
 
 
 def main():
+    print(f"[INFO] Evento GitHub: {os.environ.get('GITHUB_EVENT_NAME')}")
+    print(f"[INFO] Chat ID configurado: {TG_CHAT_ID} (largo token: {len(TG_TOKEN)})")
+
     resp = requests.get(URL, params=PARAMS, timeout=20)
+    print(f"[ODDS API] HTTP {resp.status_code} | Créditos restantes: {resp.headers.get('x-requests-remaining', '?')}")
     resp.raise_for_status()
     events = resp.json()
     remaining = resp.headers.get("x-requests-remaining", "?")
+    print(f"[INFO] Eventos recibidos: {len(events)}")
 
     seen_events, acc_profit = load_seen_events()
     found_new = 0
@@ -149,6 +157,7 @@ def main():
         )
         send_telegram(msg)
 
+    print(f"[INFO] Nuevos arbitrajes encontrados: {found_new}")
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and found_new == 0:
         send_telegram(
             f"✅ <b>[TEST OK]</b> Escáner corriendo sin errores.\n"
