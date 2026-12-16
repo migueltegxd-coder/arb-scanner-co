@@ -266,11 +266,16 @@ def compute_all(events, now=None):
 
 
 def bot_style(events, min_odd, max_odd, min_ev=2.0):
-    """Replica exacta de scan_ev_picks() del bot (Pinnacle o consenso) sobre el snapshot."""
+    """Misma logica que scan_ev_picks() del bot: Devig Dual (Shin principal + filtro Power),
+    referencia Pinnacle o consenso si Pinnacle no cotiza."""
     picks = []
+    now = datetime.now(timezone.utc)
     for ev in events:
         books = ev.get("books", {})
         if len(books) < 6:
+            continue
+        h = _hours_to(ev, now)
+        if h is None or h <= 0:      # nunca cuotas en vivo: el evento ya empezo
             continue
         prices, best, pin = {}, {}, {}
         for b, odds in books.items():
@@ -285,14 +290,17 @@ def bot_style(events, min_odd, max_odd, min_ev=2.0):
         names = list(prices.keys())
         use_pin = len(pin) == len(names)
         ref = [pin[n] for n in names] if use_pin else [sum(prices[n]) / len(prices[n]) for n in names]
-        fair = dict(zip(names, devig_power(ref)))
+        fair = dict(zip(names, devig_shin(ref)))
+        fpow = dict(zip(names, devig_power(ref)))
         top = None
         for n, (c, b) in best.items():
             evp = (fair[n] * c - 1) * 100
-            if min_odd <= c <= max_odd and evp >= min_ev:
+            evw = (fpow[n] * c - 1) * 100
+            if min_odd <= c <= max_odd and evp >= min_ev and evw > 0:
                 it = {"event_id": ev["id"], "evento": f"{ev['home']} vs {ev['away']}", "deporte": ev.get("sport", ""),
                       "commence": ev.get("commence"), "sel": n, "cuota": c, "casa": b, "p_fair": fair[n],
-                      "prob": round(fair[n] * 100, 1), "ev": round(evp, 1), "ref": "Pinnacle" if use_pin else "Consenso"}
+                      "p_power": fpow[n], "prob": round(fair[n] * 100, 1), "ev": round(evp, 1),
+                      "ev_power": round(evw, 1), "ref": "Pinnacle" if use_pin else "Consenso"}
                 if not top or it["ev"] > top["ev"]:
                     top = it
         if top:

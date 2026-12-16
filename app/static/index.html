@@ -632,18 +632,18 @@ function renderPers() {
 
 function renderEV() {
   const ev = S.ev, sn = S.snapshot;
-  const pick = (p, i) => `<div class="card bet enter" style="animation-delay:${i * .05}s"><div class="hd"><div class="sport">${ICON(p.deporte)}</div><div style="flex:1;min-width:0"><div class="t">${esc(p.evento)}</div><div class="xs mu">${esc(p.deporte)} · Ref ${esc(p.ref)}</div></div><span class="chip g">+${p.ev}%</span></div>
+  const pick = (p, i) => `<div class="card bet enter" style="animation-delay:${i * .05}s"><div class="hd"><div class="sport">${ICON(p.deporte)}</div><div style="flex:1;min-width:0"><div class="t">${esc(p.evento)}</div><div class="xs mu">${esc(p.deporte)} · Ref ${esc(p.ref)} · Shin · Power +${p.ev_power}%</div></div><span class="chip g">+${p.ev}%</span></div>
     ${legHtml(p.casa, `🎯 ${p.sel} · Prob ${p.prob}%`, p.cuota, p.stake)}
     <div class="ft"><span class="chip">Kelly 0.25x · tope 3%</span><span class="chip g">→ +${cop(p.ganancia)}</span><span class="chip b">⏱ <span data-until="${p.commence}">${until(p.commence)}</span></span></div>
     <button class="ghost bl sm" style="margin-top:10px;width:100%" data-reg='${esc(JSON.stringify(slim({...p, estrategia: 'RIESGO'})))}'>Tomar apuesta</button></div>`;
   const cb = ev?.combinada;
   $('#v-ev').innerHTML = `
-  <div class="card enter"><h3>+EV · Devig Power<span class="sp"></span>${sn ? `<span class="chip ${sn.edad_min > 45 ? 'r' : 'g'}"><span data-ago="${sn.ts}">${ago(sn.ts)}</span></span>` : ''}</h3>
+  <div class="card enter"><h3>+EV · Devig Dual (Shin + Power)<span class="sp"></span>${sn ? `<span class="chip ${sn.edad_min > 45 ? 'r' : 'g'}"><span data-ago="${sn.ts}">${ago(sn.ts)}</span></span>` : ''}</h3>
     <div class="sm mu">Mismos cálculos que /riesgo y /combinada del bot. Abrir esta pestaña no gasta créditos: usa las cuotas del último escaneo.</div>
     <div style="margin-top:12px">${holdBtn('scan', 'Mantén para escanear · 1 crédito', S.creditos.bloqueado || S.cooldowns.scan > 0 || !S.config.odds, S.cooldowns.scan > 0 ? `Espera ${S.cooldowns.scan} s` : '')}</div>
     <div class="xs mu" style="margin-top:8px">Bloqueado con menos de ${S.creditos.minimo} créditos · enfriamiento 60 s</div></div>
   <div class="lbl" style="margin:18px 4px 0">⚠️ Riesgo · Top 3 (cuota 2.10–4.50)</div>
-  ${ev && ev.riesgo.length ? ev.riesgo.map(pick).join('') : '<div class="empty" style="margin-top:10px">Sin +EV reales en 2.10–4.50 tras Devig Power.</div>'}
+  ${ev && ev.riesgo.length ? ev.riesgo.map(pick).join('') : '<div class="empty" style="margin-top:10px">Sin +EV reales en 2.10–4.50 tras Devig Dual (EV Shin ≥ 2% y Power > 0).</div>'}
   <div class="lbl" style="margin:18px 4px 0">🔥 Combinada 2 patas (1.60–2.50)</div>
   ${cb ? `<div class="card enter">${cb.patas.map((l, i) => `<div style="display:flex;gap:8px;align-items:center;margin-top:${i ? 12 : 0}px"><span class="tag" style="font-family:var(--mono)">${i + 1}</span><b style="font-size:14px">${ICON(l.deporte)} ${esc(l.evento)}</b></div>${legHtml(l.casa, `🎯 ${l.sel} · EV +${l.ev}% · Prob ${l.prob}%`, l.cuota, '')}`).join('').replace(/<button class="cp" data-copy="" style="min-width:86px">\$0<\/button>/g, '')}
     <div class="grid2" style="margin-top:12px"><div class="stat"><div class="lbl">Cuota combo</div><div class="v num y">${cb.cuota}</div></div><div class="stat"><div class="lbl">EV compuesto</div><div class="v num g">+${cb.ev}%</div></div>
@@ -666,7 +666,7 @@ function renderMas() {
     <li>Banca de prueba <b class="num">$60.000 COP</b> · stress-test −15% por slippage</li>
     <li>Cupo diario <b>4 apuestas</b> (🟠 2 mañana + 🟣 2 tarde)</li>
     <li>Arbitraje en zona segura <b>1.5%–5.0%</b>, inicio en <b>1.5–12 h</b>, ≥ 6 casas, máx $15.000 por casa</li>
-    <li>+EV simple: <b>Devig Power</b> + <b>Kelly 0.25x</b> (tope 3% banca)</li>
+    <li>+EV: <b>Devig Dual</b>: Shin vs Pinnacle (principal) + filtro Power &gt; 0 · <b>Kelly 0.25x</b> (tope 3% banca)</li>
     <li>Combinada: 2 patas +EV independientes (1.60–2.50), <b>$1.000</b>, máx 1/día</li>
     <li>Meta del comité: <b class="y">+$7.650 estresados (+12,75%)</b> con 12–16 arbitrajes cerrados</li>
     <li>Auditoría hasta <b>dom 20 dic</b>: ≥ 8 arbitrajes, 0 patas sin cubrir, CLV &gt; 0, ejecución ≥ 70%</li>
