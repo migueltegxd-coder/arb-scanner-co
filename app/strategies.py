@@ -15,7 +15,7 @@ STRATS = {
     "E1": {"nombre": "Arbitraje V4", "desc": "Margen 1.5–5.0%, 1.5–12 h, máx 4/día", "max_dia": 4},
     "E2": {"nombre": "Favoritos +EV Intradía", "desc": "Cuota 1.35–1.95, 1–8 h, EV ≥ 1.5%, prob ≥ 52%", "max_dia": 5},
     "E3": {"nombre": "Value Core Intradía", "desc": "Cuota 1.95–3.20, 1–8 h, EV ≥ 2.5%", "max_dia": 5},
-    "E4": {"nombre": "Sniper Soft vs Sharp", "desc": "Cuota 1.50–2.80, 1–6 h, brecha ≥ 3.5% vs Pinnacle", "max_dia": 4},
+    "E4": {"nombre": "Sniper Soft vs Sharp", "desc": "Cuota 1.50–2.80, 1–6 h, brecha ≥ 3.5% vs fair Pinnacle (solo casas soft)", "max_dia": 4},
     "E5": {"nombre": "Combinada +EV", "desc": "2 patas de E2/E3, EV compuesto ≥ 4%, $1.000", "max_dia": 2},
 }
 
@@ -100,7 +100,22 @@ def _decorate(p, estrategia):
     d["prob"] = round(p["p_fair"] * 100, 1)
     d["stake"] = kelly_stake(p["p_fair"], p["cuota"])
     d["ganancia"] = int(d["stake"] * (p["cuota"] - 1))
+    d["min_cuota"] = min_ejecutable(p["p_fair"])
     return d
+
+
+def min_ejecutable(p_fair, colchon=0.015):
+    """Cuota minima ejecutable: fair odd + 1.5 %. Por debajo ya no hay ventaja."""
+    return round((1.0 / p_fair) * (1 + colchon), 3) if p_fair else None
+
+
+def fair_probs(books):
+    """Prob justa por Devig Power sobre Pinnacle (None si Pinnacle no cotiza todo)."""
+    pin = next((v for b, v in books.items() if _is_pin(b)), None)
+    if not pin or len(pin) < 2:
+        return None
+    names = list(pin.keys())
+    return dict(zip(names, devig_power([pin[n] for n in names])))
 
 
 def arbs_v4(events, now=None):
@@ -183,6 +198,8 @@ def compute_all(events, now=None):
             combos.append({"estrategia": "E5", "patas": [a, b], "cuota": cc,
                            "prob": round(a["p_fair"] * b["p_fair"] * 100, 1), "ev": round(evc, 2),
                            "stake": 1000, "ganancia": int(1000 * (cc - 1)),
+                           "min_cuota": min_ejecutable(a["p_fair"] * b["p_fair"]),
+                           "commence": min(a["commence"], b["commence"]),
                            "horas": min(a["horas"], b["horas"])})
     combos.sort(key=lambda x: -x["ev"])
     e5, used = [], set()
@@ -197,7 +214,7 @@ def compute_all(events, now=None):
     for k, lst in (("E2", e2), ("E3", e3), ("E4", e4)):
         for x in lst:
             tags.setdefault((x["event_id"], x["sel"]), []).append(k)
-    top = [_decorate(p, "TOP") for p in s if p["ev"] >= 1.5 and 1.0 <= p["horas"] <= 12]
+    top = [_decorate(p, "TOP") for p in s if p["ev"] >= 1.5 and 1.0 <= p["horas"] <= 10]
     for t in top:
         t["encaja"] = tags.get((t["event_id"], t["sel"]), [])
     top.sort(key=lambda x: (-x["p_fair"], -x["ev"]))
@@ -248,6 +265,7 @@ def riesgo(events):
     out = []
     for p in bot_style(events, 2.10, 4.50, 2.0)[:3]:
         d = dict(p); d["stake"] = kelly_stake(p["p_fair"], p["cuota"]); d["ganancia"] = int(d["stake"] * (p["cuota"] - 1))
+        d["min_cuota"] = min_ejecutable(p["p_fair"])
         out.append(d)
     return out
 

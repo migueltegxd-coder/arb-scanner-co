@@ -4,7 +4,7 @@ Solo libreria estandar + requests. Corre en el mismo proceso que el bot de Teleg
 - Abrir la app NO gasta creditos de the-odds-api.
 - La app nunca escribe en main: sus datos van a ops.json en la rama app-data.
 """
-import base64, csv, hashlib, hmac, io, json, os, secrets, threading, time
+import base64, csv, hashlib, hmac, io, json, os, re, secrets, threading, time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -35,6 +35,16 @@ SESSION_DAYS = 30
 
 API = f"https://api.github.com/repos/{REPO}"
 RAW = f"https://raw.githubusercontent.com/{REPO}"
+
+
+def clean(e):
+    """Nunca mostrar llaves en mensajes de error (requests incluye la URL con apiKey)."""
+    t = re.sub(r"(apiKey|api_key|token)=[^&\s'\"]+", r"\1=***", str(e))
+    if ODDS_API_KEY:
+        t = t.replace(ODDS_API_KEY, "***")
+    if GH_TOKEN:
+        t = t.replace(GH_TOKEN, "***")
+    return t[:300]
 
 
 def now_utc():
@@ -170,6 +180,8 @@ class Store:
         self.state = {}
         self.rows = []
         self.ops = {"arbs": {}, "personal": []}
+        self.pers = {"apuestas": []}      # mis_personales.json
+        self.sim = []                     # sim_estrategias.csv
         self.snapshot = None          # del cron (rama app-data)
         self.fresh = None             # de un escaneo manual desde la app
         self.runs = []
@@ -212,7 +224,7 @@ class Store:
             self._seen_events = ids
             self.rows = rows
         except Exception as e:
-            errs.append(f"ledger: {e}")
+            errs.append(f"ledger: {clean(e)}")
         try:
             txt, _ = self.gh.file("ops.json", DATA_BRANCH)
             if txt:
@@ -220,7 +232,22 @@ class Store:
                 o.setdefault("arbs", {}); o.setdefault("personal", [])
                 self.ops = o
         except Exception as e:
-            errs.append(f"ops: {e}")
+            errs.append(f"ops: {clean(e)}")
+        try:
+            txt, _ = self.gh.file("mis_personales.json", DATA_BRANCH)
+            if txt:
+                d = json.loads(txt)
+                d.setdefault("apuestas", [])
+                self.pers = d
+            elif self.ops.get("personal"):
+                self.pers = {"apuestas": list(self.ops["personal"])}   # migracion desde ops.json
+        except Exception as e:
+            errs.append(f"personales: {clean(e)}")
+        try:
+            txt, _ = self.gh.file("sim_estrategias.csv", DATA_BRANCH)
+            self.sim = list(csv.DictReader(io.StringIO(txt))) if txt else []
+        except Exception as e:
+            errs.append(f"simulador: {clean(e)}")
         try:
             txt, ch = self.gh.file("odds_snapshot.json", DATA_BRANCH)
             if txt and (ch or self.snapshot is None):
@@ -228,7 +255,7 @@ class Store:
                 if self.snapshot.get("remaining") and (not self.credits["ts"] or self.snapshot["ts_utc"] > self.credits["ts"]):
                     self.set_credits(self.snapshot["remaining"], self.snapshot.get("used"), "cron")
         except Exception as e:
-            errs.append(f"snapshot: {e}")
+            errs.append(f"snapshot: {clean(e)}")
         try:
             runs = self.gh.runs()
             for r in runs[:3]:
@@ -244,14 +271,14 @@ class Store:
                 self._seen_run[r["id"]] = cur
             self.runs = runs
         except Exception as e:
-            errs.append(f"actions: {e}")
+            errs.append(f"actions: {clean(e)}")
         if ODDS_API_KEY and time.time() - self.last_credit_check > 600:
             try:
                 rem, used = credits_free()
                 self.set_credits(rem, used, "consulta gratis")
                 self.last_credit_check = time.time()
             except Exception as e:
-                errs.append(f"creditos: {e}")
+                errs.append(f"creditos: {clean(e)}")
         self.sync_err = "; ".join(errs) or None
         if not errs or self.rows:
             self.sync_ok = iso(now_utc())
@@ -262,7 +289,7 @@ class Store:
             try:
                 self.poll()
             except Exception as e:
-                self.sync_err = str(e)
+                self.sync_err = clean(e)
             time.sleep(POLL_SECONDS)
 
     # ---- calculo del estado completo
@@ -366,19 +393,35 @@ class Store:
             snap_info = {"ts": snap.get("ts_utc"), "fuente": snap.get("fuente", "cron"), "eventos": len(evs),
                          "edad_min": round((now - datetime.fromisoformat(snap["ts_utc"])).total_seconds() / 60, 1)}
 
-        personal = self.ops.get("personal", [])
-        cerr = [p for p in personal if p.get("resultado") in ("ganada", "perdida", "nula")]
+        personal = self.pers.get("apuestas", [])
+        decid = [p for p in personal if p.get("resultado") in ("ganada", "perdida")]
+        voids = [p for p in personal if p.get("resultado") in ("void", "nula")]
         pnl_real = 0
-        for p in cerr:
+        for p in decid:
             st = f(p.get("stake"))
-            if p["resultado"] == "ganada":
-                pnl_real += st * (f(p.get("cuota_tomada")) - 1)
-            elif p["resultado"] == "perdida":
-                pnl_real -= st
-        personal_res = {"total": len(personal), "cerradas": len(cerr),
-                        "ganadas": sum(1 for p in cerr if p["resultado"] == "ganada"),
-                        "pnl": int(pnl_real),
-                        "apostado": int(sum(f(p.get("stake")) for p in cerr))}
+            pnl_real += st * (f(p.get("cuota_tomada")) - 1) if p["resultado"] == "ganada" else -st
+        gan = sum(1 for p in decid if p["resultado"] == "ganada")
+        probs = [f(p.get("prob")) for p in decid if p.get("prob") not in (None, "")]
+        clv_r = [f(p.get("clv_pct")) for p in personal if p.get("clv_pct") not in (None, "")]
+        personal_res = {"total": len(personal), "cerradas": len(decid), "void": len(voids),
+                        "pendientes": sum(1 for p in personal if p.get("resultado", "pendiente") == "pendiente"),
+                        "ganadas": gan, "pnl": int(pnl_real),
+                        "apostado": int(sum(f(p.get("stake")) for p in decid)),
+                        "acierto": round(100 * gan / len(decid), 1) if decid else None,
+                        "prob_esperada": round(sum(probs) / len(probs), 1) if probs else None,
+                        "clv": round(sum(clv_r) / len(clv_r), 2) if clv_r else None, "clv_n": len(clv_r)}
+
+        # comparativa del simulador E1-E5 (sim_estrategias.csv)
+        sim_cmp = []
+        for k, meta in S.STRATS.items():
+            rk = [r for r in self.sim if r.get("estrategia") == k]
+            cl = [f(r.get("clv_pct")) for r in rk if r.get("clv_pct") not in (None, "")]
+            evs = [f(r.get("ev_pct")) for r in rk if r.get("ev_pct") not in (None, "")]
+            sim_cmp.append({"k": k, "nombre": meta["nombre"], "n": len(rk), "hoy": sum(1 for r in rk if r.get("fecha_co") == today),
+                            "cap": meta["max_dia"], "abiertas": sum(1 for r in rk if r.get("estado") == "ABIERTA"),
+                            "clv": round(sum(cl) / len(cl), 2) if cl else None, "clv_n": len(cl),
+                            "clv_pos": round(100 * sum(1 for c in cl if c > 0) / len(cl)) if cl else None,
+                            "ev": round(sum(evs) / len(evs), 2) if evs else None})
 
         cr = self.credits.get("remaining")
         return {
@@ -396,7 +439,7 @@ class Store:
             "cron": cron,
             "creditos": {**self.credits, "minimo": MIN_CREDITS, "bloqueado": cr is not None and cr < MIN_CREDITS},
             "estrategias": estrategias, "ev": ev_tab, "snapshot": snap_info,
-            "personal": personal[::-1][:100], "personal_res": personal_res,
+            "personal": personal[::-1][:100], "personal_res": personal_res, "simulador": sim_cmp,
             "cooldowns": {"scan": max(0, int(SCAN_COOLDOWN - (time.time() - self.last_scan))),
                           "dispatch": max(0, int(DISPATCH_COOLDOWN - (time.time() - self.last_dispatch)))},
             "alertas": self.alerts[:15],
@@ -465,9 +508,11 @@ class Store:
 
     def personal_upsert(self, item):
         allowed = {"id", "estrategia", "event_id", "evento", "deporte", "sel", "casa", "cuota_sugerida",
-                   "cuota_tomada", "stake", "resultado", "commence", "prob", "ev", "nota"}
+                   "cuota_tomada", "stake", "resultado", "commence", "prob", "ev", "nota", "min_cuota"}
+        if item.get("resultado") == "nula":
+            item["resultado"] = "void"
         it = {k: v for k, v in item.items() if k in allowed}
-        if it.get("resultado", "pendiente") not in ("pendiente", "ganada", "perdida", "nula", "borrar"):
+        if it.get("resultado", "pendiente") not in ("pendiente", "ganada", "perdida", "void", "borrar"):
             raise ValueError("resultado inválido")
         for k in ("cuota_tomada", "stake"):
             if k in it:
@@ -477,8 +522,9 @@ class Store:
         it.setdefault("id", secrets.token_hex(5))
 
         def mut(d):
-            d.setdefault("arbs", {}); d.setdefault("personal", [])
-            lst = d["personal"]
+            if "apuestas" not in d:   # primera escritura: migra lo que hubiera en ops.json
+                d["apuestas"] = list(self.pers.get("apuestas", []))
+            lst = d["apuestas"]
             for i, p in enumerate(lst):
                 if p.get("id") == it["id"]:
                     if it.get("resultado") == "borrar":
@@ -491,7 +537,7 @@ class Store:
                 it["ts"] = iso(now_utc())
                 lst.append(it)
             return d
-        self.ops = self.gh.update_json("ops.json", mut, "app: apuesta personal")
+        self.pers = self.gh.update_json("mis_personales.json", mut, "app: apuesta personal")
         self.publish()
 
 
@@ -690,7 +736,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"ok": True})
             return self.send(404, {"error": "no encontrado"})
         except (ValueError, RuntimeError) as e:
-            return self.send(400, {"error": str(e)})
+            return self.send(400, {"error": clean(e)})
         except requests.RequestException as e:
             return self.send(502, {"error": f"Servicio externo no respondió: {e.__class__.__name__}"})
 
