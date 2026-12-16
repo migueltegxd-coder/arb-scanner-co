@@ -1,4 +1,5 @@
-﻿import csv, io, os, time
+﻿import csv, io, os, time, threading
+from http.server import HTTPServer, BaseHTTPRequestHandler
 from datetime import datetime, timezone, timedelta
 import requests
 
@@ -8,6 +9,18 @@ CSV_URL = "https://raw.githubusercontent.com/migueltegxd-coder/arb-scanner-co/ma
 CO_TZ = timezone(timedelta(hours=-5))
 BANCA_INICIAL = 60000
 ML_TARGET = 50
+
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"OK")
+    def log_message(self, format, *args):
+        pass
+
+def start_health_server():
+    port = int(os.environ.get("PORT", 10000))
+    HTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
 
 def send_msg(chat_id, text):
     requests.post(
@@ -29,11 +42,11 @@ def handle_command(cmd):
 
     if cmd in ("/start", "/ayuda", "/help"):
         return (
-            "\U0001F916 <b>PANEL DE CONTROL — ARB SCANNER CO</b>\n\n"
-            "\u2699\ufe0f /estado — Cupos de hoy (Ma\u00f1ana/Tarde)\n"
-            "\U0001F3E6 /banca — Saldo virtual, ganancia y ROI %\n"
-            "\U0001F4CB /hoy — Apuestas simuladas de hoy\n"
-            "\U0001F9E0 /ml — Avance del dataset ML"
+            "\U0001F916 <b>PANEL DE CONTROL - ARB SCANNER CO</b>\n\n"
+            "\u2699\ufe0f /estado - Cupos de hoy (Ma\u00f1ana/Tarde)\n"
+            "\U0001F3E6 /banca - Saldo virtual, ganancia y ROI %\n"
+            "\U0001F4CB /hoy - Apuestas simuladas de hoy\n"
+            "\U0001F9E0 /ml - Avance del dataset ML"
         )
     if not rows:
         return "\U0001F4ED A\u00fan no hay apuestas en <code>sim_ledger.csv</code>."
@@ -90,7 +103,8 @@ def handle_command(cmd):
     return "\u2753 Comando no reconocido. Escribe /ayuda"
 
 def main():
-    print("Bot interactivo con emojis activo... (Ctrl+C para salir)")
+    threading.Thread(target=start_health_server, daemon=True).start()
+    print("Bot interactivo 24/7 activo en la nube...")
     offset = 0
     while True:
         try:
