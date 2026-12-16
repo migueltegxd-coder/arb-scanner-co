@@ -133,7 +133,7 @@ def settle_closed_bets(rows, now_co):
                     f"\u2705 <b>APUESTA CERRADA</b> \u00b7 #{idx:03d}\n{DIV}\n"
                     f"{sport_icon(dep)} <b>{row.get('evento')}</b>\n"
                     f"<i>{dep}</i> \u00b7 {block_tag(row.get('bloque', ''))}\n\n"
-                    f"<pre>{'Inversi\u00f3n:':<12}{cop(inv):>12}\n"
+                    f"<pre>{'Inversion:':<12}{cop(inv):>12}\n"
                     f"{'Ganancia:':<12}{'+' + cop(prof):>12}\n"
                     f"{'CLV Cierre:':<12}{clv_txt:>12}</pre>\n\n"
                     f"\U0001F4C8 Banca: <b>{cop(60000 + acc_profit)}</b> (<b>+{roi:.2f}%</b>)\n"
@@ -260,7 +260,7 @@ def main():
             f"   @ <code>{row['cuota_1']}</code> \u2192 <code>{cop(row['stake_1_cop'])}</code>\n"
             f"2\ufe0f\u20e3 <b>{row['casa_2']}</b> ({row['sel_2']})\n"
             f"   @ <code>{row['cuota_2']}</code> \u2192 <code>{cop(row['stake_2_cop'])}</code>\n\n"
-            f"<pre>{'Inversi\u00f3n:':<12}{cop(inv):>12}\n"
+            f"<pre>{'Inversion:':<12}{cop(inv):>12}\n"
             f"{'Ganancia:':<12}{'+' + cop(row['ganancia_neta_cop']):>12}\n"
             f"{'Acumulado:':<12}{'+' + cop(acc_profit):>12}</pre>\n\n"
             f"\u00b7 Margen: <b>{row['margen_pct']}%</b> \u26a1 | Score: <b>{row['ml_score']}</b> \U0001F3AF\n"
@@ -273,3 +273,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

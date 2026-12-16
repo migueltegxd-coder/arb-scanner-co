@@ -13,6 +13,9 @@ CLV_TARGET = 50
 DIV = "\u2500" * 25
 
 class HealthHandler(BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        self.send_response(200)
+        self.end_headers()
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
@@ -334,3 +337,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
