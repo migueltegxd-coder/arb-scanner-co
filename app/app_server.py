@@ -570,10 +570,20 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def body(self):
+        return getattr(self, "_json", {})
+
+    def _read_body(self):
+        """Siempre consumir el cuerpo: con keep-alive, bytes sin leer corrompen la
+        siguiente solicitud de la misma conexion (error 501 'Unsupported method')."""
         n = int(self.headers.get("Content-Length") or 0)
         if n > 20000:
+            self.close_connection = True
             raise ValueError("cuerpo demasiado grande")
-        return json.loads(self.rfile.read(n) or b"{}")
+        raw = self.rfile.read(n) if n else b""
+        try:
+            self._json = json.loads(raw or b"{}")
+        except ValueError:
+            self._json = {}
 
     def static(self, name, cache="no-cache"):
         path = os.path.join(STATIC, name)
@@ -644,6 +654,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         p = urlparse(self.path).path
         try:
+            self._read_body()
             if p == "/api/login":
                 if not APP_PIN:
                     return self.send(503, {"error": "APP_PIN no está configurado en Render"})
