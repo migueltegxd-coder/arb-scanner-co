@@ -53,3 +53,12 @@ jobs:
         run: python ci/publish_snapshot.py
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Simulador E1-E5 + CLV del tracker personal sobre el mismo payload (0 creditos extra).
+      # Escribe solo en la rama app-data; si falla, no afecta al ledger V4.
+      - name: Simulador de 5 estrategias y CLV personal (rama app-data)
+        if: always()
+        continue-on-error: true
+        run: python ci/estrategias.py
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
