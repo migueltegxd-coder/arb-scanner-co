@@ -1,6 +1,6 @@
 ﻿import csv
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import requests
 
 API_KEY = os.environ["ODDS_API_KEY"].strip()
@@ -8,10 +8,12 @@ TG_TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
 TG_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"].strip()
 
 LEDGER_FILE = "sim_ledger.csv"
-MAX_PER_BOOK_COP = 30000
-MIN_MARGIN_PCT = 1.5
+MAX_PER_BOOK_PER_BET_COP = 15000  # 2 apuestas simultáneas x $15k = $30k por casa ($60k total)
+BETS_PER_BLOCK = 2                # 2 en la mañana + 2 en la tarde = 4 al día
+MIN_MARGIN_PCT = 1.0              # Umbral para que el ML Score elija las 2 mejores
 ROUND_STEP = 500
 
+CO_TZ = timezone(timedelta(hours=-5))
 URL = "https://api.the-odds-api.com/v4/sports/upcoming/odds"
 PARAMS = {
     "apiKey": API_KEY,
@@ -19,6 +21,14 @@ PARAMS = {
     "markets": "h2h",
     "oddsFormat": "decimal",
 }
+
+FIELDNAMES = [
+    "fecha_co", "bloque", "timestamp_co", "event_id", "evento", "deporte",
+    "casa_1", "sel_1", "cuota_1", "stake_1_cop",
+    "casa_2", "sel_2", "cuota_2", "stake_2_cop",
+    "margen_pct", "ganancia_neta_cop",
+    "horas_al_inicio", "num_casas", "ml_score", "estado",
+]
 
 
 def send_telegram(text: str):
@@ -28,33 +38,40 @@ def send_telegram(text: str):
         json={"chat_id": TG_CHAT_ID, "text": text, "parse_mode": "HTML"},
         timeout=15,
     )
-    print(f"[TELEGRAM] HTTP {r.status_code} | Respuesta: {r.text}")
+    print(f"[TELEGRAM] HTTP {r.status_code}")
     r.raise_for_status()
 
 
-def load_seen_events():
+def load_ledger_state(today_str: str, current_block: str):
     if not os.path.exists(LEDGER_FILE):
-        return set(), 0
+        return set(), 0, 0
     seen = set()
     total_profit = 0
+    block_count = 0
     with open(LEDGER_FILE, mode="r", encoding="utf-8", newline="") as f:
-        for row in csv.DictReader(f):
+        reader = csv.DictReader(f)
+        if not reader.fieldnames or "ml_score" not in reader.fieldnames:
+            return set(), 0, 0
+        for row in reader:
             seen.add(row["event_id"])
-            total_profit += int(float(row["ganancia_neta_cop"]))
-    return seen, total_profit
+            total_profit += int(float(row.get("ganancia_neta_cop", 0)))
+            if row.get("fecha_co") == today_str and row.get("bloque") == current_block:
+                block_count += 1
+    return seen, total_profit, block_count
 
 
 def append_ledger(row: dict):
-    file_exists = os.path.exists(LEDGER_FILE)
-    fieldnames = [
-        "timestamp_utc", "event_id", "evento", "deporte",
-        "casa_1", "sel_1", "cuota_1", "stake_1_cop",
-        "casa_2", "sel_2", "cuota_2", "stake_2_cop",
-        "margen_pct", "ganancia_neta_cop", "estado",
-    ]
-    with open(LEDGER_FILE, mode="a", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        if not file_exists:
+    needs_header = True
+    if os.path.exists(LEDGER_FILE):
+        with open(LEDGER_FILE, mode="r", encoding="utf-8", newline="") as f:
+            first_line = f.readline()
+            if "ml_score" in first_line:
+                needs_header = False
+
+    mode = "w" if needs_header else "a"
+    with open(LEDGER_FILE, mode=mode, encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
+        if needs_header:
             writer.writeheader()
         writer.writerow(row)
 
@@ -64,27 +81,43 @@ def round_cop(val: float) -> int:
 
 
 def main():
-    print(f"[INFO] Evento GitHub: {os.environ.get('GITHUB_EVENT_NAME')}")
-    print(f"[INFO] Chat ID configurado: {TG_CHAT_ID} (largo token: {len(TG_TOKEN)})")
+    now_co = datetime.now(CO_TZ)
+    today_str = now_co.strftime("%Y-%m-%d")
+    now_str = now_co.strftime("%Y-%m-%d %H:%M:%S")
+    current_block = "MANANA" if now_co.hour < 12 else "TARDE"
+
+    seen_events, acc_profit, block_count = load_ledger_state(today_str, current_block)
+    slots_left = BETS_PER_BLOCK - block_count
+    print(f"[INFO] Fecha CO: {today_str} | Bloque: {current_block} | Cupos libres: {slots_left}/{BETS_PER_BLOCK}")
+
+    if slots_left <= 0:
+        print("[INFO] Cupo del bloque completo. Esperando siguiente bloque.")
+        if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+            send_telegram(
+                f"ℹ️ <b>[CUPO COMPLETO - {current_block}]</b>\n"
+                f"Ya se ejecutaron las {BETS_PER_BLOCK}/{BETS_PER_BLOCK} apuestas simuladas de este bloque.\n"
+                f"🏦 Acumulado total: <b>+${acc_profit:,} COP</b>"
+            )
+        return
 
     resp = requests.get(URL, params=PARAMS, timeout=20)
-    print(f"[ODDS API] HTTP {resp.status_code} | Créditos restantes: {resp.headers.get('x-requests-remaining', '?')}")
     resp.raise_for_status()
     events = resp.json()
     remaining = resp.headers.get("x-requests-remaining", "?")
-    print(f"[INFO] Eventos recibidos: {len(events)}")
+    print(f"[ODDS API] Eventos: {len(events)} | Créditos restantes: {remaining}")
 
-    seen_events, acc_profit = load_seen_events()
-    found_new = 0
-    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    candidates = []
+    now_utc = datetime.now(timezone.utc)
 
     for ev in events:
         ev_id = ev["id"]
         if ev_id in seen_events:
             continue
 
+        bookmakers = ev.get("bookmakers", [])
+        num_books = len(bookmakers)
         best = {}
-        for bm in ev.get("bookmakers", []):
+        for bm in bookmakers:
             bm_name = bm["title"]
             for mkt in bm.get("markets", []):
                 if mkt["key"] != "h2h" or len(mkt["outcomes"]) != 2:
@@ -111,22 +144,33 @@ def main():
 
         p1 = (1 / d1["price"]) / inv_sum
         p2 = (1 / d2["price"]) / inv_sum
-        max_total = min(MAX_PER_BOOK_COP / p1, MAX_PER_BOOK_COP / p2)
+        max_total = min(MAX_PER_BOOK_PER_BET_COP / p1, MAX_PER_BOOK_PER_BET_COP / p2)
 
         stake1 = round_cop(max_total * p1)
         stake2 = round_cop(max_total * p2)
         total_invested = stake1 + stake2
         min_return = min(stake1 * d1["price"], stake2 * d2["price"])
         net_profit = int(min_return - total_invested)
-
         if net_profit <= 0:
             continue
 
-        evento = f"{ev['home_team']} vs {ev['away_team']}"
-        row = {
-            "timestamp_utc": now_str,
+        # Features para ML
+        try:
+            commence = datetime.fromisoformat(ev["commence_time"].replace("Z", "+00:00"))
+            hours_to_start = round(max((commence - now_utc).total_seconds() / 3600, 0.0), 2)
+        except Exception:
+            hours_to_start = 12.0
+
+        time_factor = 1.25 if 1.0 <= hours_to_start <= 24.0 else 0.90
+        liq_factor = min(num_books / 10.0, 1.50)
+        ml_score = round(margin_pct * time_factor * liq_factor, 3)
+
+        candidates.append({
+            "fecha_co": today_str,
+            "bloque": current_block,
+            "timestamp_co": now_str,
             "event_id": ev_id,
-            "evento": evento,
+            "evento": f"{ev['home_team']} vs {ev['away_team']}",
             "deporte": ev.get("sport_title", ""),
             "casa_1": d1["book"],
             "sel_1": s1,
@@ -138,31 +182,38 @@ def main():
             "stake_2_cop": stake2,
             "margen_pct": round(margin_pct, 2),
             "ganancia_neta_cop": net_profit,
+            "horas_al_inicio": hours_to_start,
+            "num_casas": num_books,
+            "ml_score": ml_score,
             "estado": "SIMULADA",
-        }
+        })
+
+    # Ordenar por ML Score y seleccionar solo los mejores hasta llenar el cupo del bloque
+    candidates.sort(key=lambda x: x["ml_score"], reverse=True)
+    selected = candidates[:slots_left]
+
+    for idx, row in enumerate(selected, start=block_count + 1):
         append_ledger(row)
-        seen_events.add(ev_id)
-        acc_profit += net_profit
-        found_new += 1
+        acc_profit += row["ganancia_neta_cop"]
 
         msg = (
-            f"🧪 <b>[SIMULACIÓN ARBITRAJE]</b>\n"
-            f"🏟 <b>{evento}</b> ({ev.get('sport_title', '')})\n\n"
-            f"1️⃣ <b>{d1['book']}</b> ({s1}) @ <b>{d1['price']}</b> → ${stake1:,} COP\n"
-            f"2️⃣ <b>{d2['book']}</b> ({s2}) @ <b>{d2['price']}</b> → ${stake2:,} COP\n\n"
-            f"📈 Margen: <b>{margin_pct:.2f}%</b>\n"
-            f"💵 Ganancia neta sim: <b>+${net_profit:,} COP</b>\n"
-            f"🏦 Acumulado 5 días: <b>+${acc_profit:,} COP</b>\n"
-            f"🔋 Créditos API restantes: {remaining}"
+            f"🤖 <b>[SIMULACIÓN ML | {current_block} {idx}/{BETS_PER_BLOCK}]</b>\n"
+            f"🏟 <b>{row['evento']}</b> ({row['deporte']})\n\n"
+            f"1️⃣ <b>{row['casa_1']}</b> ({row['sel_1']}) @ <b>{row['cuota_1']}</b> → ${row['stake_1_cop']:,} COP\n"
+            f"2️⃣ <b>{row['casa_2']}</b> ({row['sel_2']}) @ <b>{row['cuota_2']}</b> → ${row['stake_2_cop']:,} COP\n\n"
+            f"🧠 ML Score: <b>{row['ml_score']}</b> | Margen: <b>{row['margen_pct']}%</b>\n"
+            f"⏱ Inicia en: {row['horas_al_inicio']}h | Casas: {row['num_casas']}\n"
+            f"💵 Ganancia neta sim: <b>+${row['ganancia_neta_cop']:,} COP</b>\n"
+            f"🏦 Acumulado total: <b>+${acc_profit:,} COP</b>\n"
+            f"🔋 Créditos API: {remaining}"
         )
         send_telegram(msg)
 
-    print(f"[INFO] Nuevos arbitrajes encontrados: {found_new}")
-    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and found_new == 0:
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and not selected:
         send_telegram(
-            f"✅ <b>[TEST OK]</b> Escáner corriendo sin errores.\n"
-            f"Eventos revisados: {len(events)} | Nuevos arbs ≥{MIN_MARGIN_PCT}%: 0\n"
-            f"🔋 Créditos API restantes: {remaining}"
+            f"✅ <b>[TEST V2 OK | {current_block}]</b>\n"
+            f"Eventos revisados: {len(events)} | Sin arbs ≥{MIN_MARGIN_PCT}% ahora.\n"
+            f"Cupo bloque: {block_count}/{BETS_PER_BLOCK} | 🔋 Créditos: {remaining}"
         )
 
 
