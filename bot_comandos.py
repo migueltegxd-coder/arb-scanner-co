@@ -24,7 +24,13 @@ class HealthHandler(BaseHTTPRequestHandler):
         pass
 
 def start_health_server():
-    HTTPServer(("0.0.0.0", int(os.environ.get("PORT", 10000))), HealthHandler).serve_forever()
+    # App movil V4 (PWA + API en vivo). Si falla, vuelve al servidor de salud simple.
+    try:
+        from app.app_server import serve
+        serve()
+    except Exception as e:
+        print(f"[APP ERROR] {e}")
+        HTTPServer(("0.0.0.0", int(os.environ.get("PORT", 10000))), HealthHandler).serve_forever()
 
 def cop(val) -> str:
     return f"${int(round(float(val))):,}".replace(",", ".")
