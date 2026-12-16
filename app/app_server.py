@@ -144,14 +144,15 @@ class GitHub:
 def compact(events_raw):
     out = []
     for ev in events_raw:
-        books = {}
+        books, lu = {}, ""
         for bm in ev.get("bookmakers", []):
             for m in bm.get("markets", []):
                 if m.get("key") == "h2h":
                     books[bm["title"]] = {o["name"]: float(o["price"]) for o in m.get("outcomes", [])}
+                    lu = max(lu, m.get("last_update") or bm.get("last_update") or "")
         out.append({"id": ev["id"], "sport": ev.get("sport_title", ""), "sport_key": ev.get("sport_key", ""),
                     "home": ev.get("home_team", ""), "away": ev.get("away_team", ""),
-                    "commence": ev.get("commence_time", ""), "books": books})
+                    "commence": ev.get("commence_time", ""), "last_update": lu or None, "books": books})
     return out
 
 
@@ -390,7 +391,9 @@ class Store:
             evs = snap.get("events", [])
             estrategias = S.compute_all(evs, now)
             ev_tab = {"riesgo": S.riesgo(evs), "combinada": S.combinada(evs)}
+            lus = [e.get("last_update") for e in evs if e.get("last_update")]
             snap_info = {"ts": snap.get("ts_utc"), "fuente": snap.get("fuente", "cron"), "eventos": len(evs),
+                         "last_update": max(lus) if lus else None, "historica_min": 30,
                          "edad_min": round((now - datetime.fromisoformat(snap["ts_utc"])).total_seconds() / 60, 1)}
 
         personal = self.pers.get("apuestas", [])
@@ -401,27 +404,65 @@ class Store:
             st = f(p.get("stake"))
             pnl_real += st * (f(p.get("cuota_tomada")) - 1) if p["resultado"] == "ganada" else -st
         gan = sum(1 for p in decid if p["resultado"] == "ganada")
-        probs = [f(p.get("prob")) for p in decid if p.get("prob") not in (None, "")]
-        clv_r = [f(p.get("clv_pct")) for p in personal if p.get("clv_pct") not in (None, "")]
+        apostado = sum(f(p.get("stake")) for p in decid)
+
+        def p_esp(p):   # prob Shin esperada al tomar (0-1)
+            v = p.get("p_shin_esperada")
+            if v in (None, ""):
+                v = f(p.get("prob")) / 100 if p.get("prob") not in (None, "") else None
+            return None if v is None else f(v)
+        y = lambda p: 1 if p["resultado"] == "ganada" else 0
+        bp = [(p_esp(p) - y(p)) ** 2 for p in decid if p_esp(p) is not None]
+        bm = [(f(p.get("p_cierre")) - y(p)) ** 2 for p in decid if p.get("p_cierre") not in (None, "")]
+        probs = [p_esp(p) for p in decid if p_esp(p) is not None]
+        clv_r = [f(p.get("clv_cierre", p.get("clv_pct"))) for p in personal
+                 if p.get("clv_cierre", p.get("clv_pct")) not in (None, "")]
+        # exposicion por partido (pendientes), regla 8 % de la banca
+        expo = {}
+        for p in personal:
+            if p.get("resultado", "pendiente") != "pendiente":
+                continue
+            for eid in str(p.get("event_id", "")).split("+"):
+                if eid:
+                    e = expo.setdefault(eid, {"event_id": eid, "evento": p.get("evento"), "stake": 0})
+                    e["stake"] += f(p.get("stake"))
+        expo_alerta = [dict(e, pct=round(100 * e["stake"] / BANCA, 1)) for e in expo.values() if e["stake"] > 0.08 * BANCA]
         personal_res = {"total": len(personal), "cerradas": len(decid), "void": len(voids),
                         "pendientes": sum(1 for p in personal if p.get("resultado", "pendiente") == "pendiente"),
-                        "ganadas": gan, "pnl": int(pnl_real),
-                        "apostado": int(sum(f(p.get("stake")) for p in decid)),
+                        "ganadas": gan, "pnl": int(pnl_real), "apostado": int(apostado),
                         "acierto": round(100 * gan / len(decid), 1) if decid else None,
-                        "prob_esperada": round(sum(probs) / len(probs), 1) if probs else None,
-                        "clv": round(sum(clv_r) / len(clv_r), 2) if clv_r else None, "clv_n": len(clv_r)}
+                        "prob_esperada": round(100 * sum(probs) / len(probs), 1) if probs else None,
+                        "clv": round(sum(clv_r) / len(clv_r), 2) if clv_r else None, "clv_n": len(clv_r),
+                        "brier": round(sum(bp) / len(bp), 4) if bp else None, "brier_n": len(bp),
+                        "brier_mercado": round(sum(bm) / len(bm), 4) if bm else None, "brier_mercado_n": len(bm),
+                        "roi_volumen": round(100 * pnl_real / apostado, 2) if apostado else None,
+                        "roi_banca": round(100 * pnl_real / BANCA, 2),
+                        "exposicion": {k: v["stake"] for k, v in expo.items()},
+                        "expo_alerta": expo_alerta, "expo_max": 0.08 * BANCA}
 
-        # comparativa del simulador E1-E5 (sim_estrategias.csv)
-        sim_cmp = []
-        for k, meta in S.STRATS.items():
-            rk = [r for r in self.sim if r.get("estrategia") == k]
+        # comparativa del simulador (sim_estrategias.csv): E1, Familia Value (dedup), E5
+        def resumen(rk, k, nombre, cap):
             cl = [f(r.get("clv_pct")) for r in rk if r.get("clv_pct") not in (None, "")]
             evs = [f(r.get("ev_pct")) for r in rk if r.get("ev_pct") not in (None, "")]
-            sim_cmp.append({"k": k, "nombre": meta["nombre"], "n": len(rk), "hoy": sum(1 for r in rk if r.get("fecha_co") == today),
-                            "cap": meta["max_dia"], "abiertas": sum(1 for r in rk if r.get("estado") == "ABIERTA"),
-                            "clv": round(sum(cl) / len(cl), 2) if cl else None, "clv_n": len(cl),
-                            "clv_pos": round(100 * sum(1 for c in cl if c > 0) / len(cl)) if cl else None,
-                            "ev": round(sum(evs) / len(evs), 2) if evs else None})
+            return {"k": k, "nombre": nombre, "n": len(rk), "hoy": sum(1 for r in rk if r.get("fecha_co") == today),
+                    "cap": cap, "abiertas": sum(1 for r in rk if r.get("estado") == "ABIERTA"),
+                    "clv": round(sum(cl) / len(cl), 2) if cl else None, "clv_n": len(cl),
+                    "clv_pos": round(100 * sum(1 for c in cl if c > 0) / len(cl)) if cl else None,
+                    "ev": round(sum(evs) / len(evs), 2) if evs else None}
+        sim_cmp = [resumen([r for r in self.sim if r.get("estrategia") == "E1"], "E1", "Arbitraje V4", 4)]
+        vrows, vseen = [], set()
+        for r in self.sim:
+            if r.get("estrategia") in S.VALUE and r.get("event_id") not in vseen:
+                vseen.add(r.get("event_id")); vrows.append(r)
+        fam = resumen(vrows, "VALUE", "Familia Value (dedup)", 14)
+        fam["regimenes"] = [resumen([r for r in vrows if r.get("estrategia") == k], k, S.STRATS[k]["nombre"],
+                                    S.STRATS[k]["max_dia"]) for k in S.VALUE]
+        sim_cmp.append(fam)
+        e5 = resumen([r for r in self.sim if r.get("estrategia") == "E5"], "E5", "Combinada +EV", 2)
+        e5["solo_sim"] = True
+        sim_cmp.append(e5)
+        sim_clv_n = sum(x["clv_n"] for x in sim_cmp)
+        validacion = {"real_n": len(decid), "sim_n": sim_clv_n, "hitos": [50, 200]}
 
         cr = self.credits.get("remaining")
         return {
@@ -439,7 +480,7 @@ class Store:
             "cron": cron,
             "creditos": {**self.credits, "minimo": MIN_CREDITS, "bloqueado": cr is not None and cr < MIN_CREDITS},
             "estrategias": estrategias, "ev": ev_tab, "snapshot": snap_info,
-            "personal": personal[::-1][:100], "personal_res": personal_res, "simulador": sim_cmp,
+            "personal": personal[::-1][:100], "personal_res": personal_res, "simulador": sim_cmp, "validacion": validacion,
             "cooldowns": {"scan": max(0, int(SCAN_COOLDOWN - (time.time() - self.last_scan))),
                           "dispatch": max(0, int(DISPATCH_COOLDOWN - (time.time() - self.last_dispatch)))},
             "alertas": self.alerts[:15],
@@ -508,13 +549,25 @@ class Store:
 
     def personal_upsert(self, item):
         allowed = {"id", "estrategia", "event_id", "evento", "deporte", "sel", "casa", "cuota_sugerida",
-                   "cuota_tomada", "stake", "resultado", "commence", "prob", "ev", "nota", "min_cuota"}
+                   "cuota_tomada", "stake", "resultado", "commence", "prob", "ev", "nota", "min_cuota",
+                   "casa_local", "cuota_local_tomada", "p_shin_esperada"}
         if item.get("resultado") == "nula":
             item["resultado"] = "void"
         it = {k: v for k, v in item.items() if k in allowed}
         if it.get("resultado", "pendiente") not in ("pendiente", "ganada", "perdida", "void", "borrar"):
             raise ValueError("resultado inválido")
-        for k in ("cuota_tomada", "stake"):
+        if it.get("cuota_local_tomada") not in (None, ""):
+            it["cuota_tomada"] = it["cuota_local_tomada"]
+        if "casa_local" in it:
+            it["casa_local"] = str(it["casa_local"])[:40]
+        if it.get("p_shin_esperada") not in (None, ""):
+            ps = float(it["p_shin_esperada"])
+            if not 0 < ps < 1:
+                raise ValueError("p_shin_esperada debe estar entre 0 y 1")
+            it["p_shin_esperada"] = round(ps, 4)
+        if "resultado" in it:
+            it["y"] = {"ganada": 1, "perdida": 0}.get(it["resultado"])   # resultado binario 1/0
+        for k in ("cuota_tomada", "cuota_local_tomada", "stake"):
             if k in it:
                 it[k] = float(it[k])
                 if it[k] <= 0:

@@ -31,15 +31,16 @@ def _write_snapshot():
         return
     events = []
     for ev in resp.json():
-        books = {}
+        books, lu = {}, ""
         for bm in ev.get("bookmakers", []):
             for mkt in bm.get("markets", []):
                 if mkt.get("key") == "h2h":
                     books[bm["title"]] = {o["name"]: float(o["price"]) for o in mkt.get("outcomes", [])}
+                    lu = max(lu, mkt.get("last_update") or bm.get("last_update") or "")
         events.append({
             "id": ev["id"], "sport": ev.get("sport_title", ""), "sport_key": ev.get("sport_key", ""),
             "home": ev.get("home_team", ""), "away": ev.get("away_team", ""),
-            "commence": ev.get("commence_time", ""), "books": books,
+            "commence": ev.get("commence_time", ""), "last_update": lu or None, "books": books,
         })
     snap = {
         "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),

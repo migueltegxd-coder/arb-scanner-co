@@ -6,6 +6,8 @@ scanner ya descargo (odds_snapshot.json). Escribe en la rama app-data, nunca en 
   - mis_personales.json   solo actualiza cuota/fair de cierre y CLV de tus apuestas
   - personales_snapshot.json  1 pick por estrategia + Top 10 del corte
 
+Devig: Shin contra Pinnacle (principal); una senal solo vale si tambien es +EV con Power.
+Familia Value = E2/E3/E4 deduplicada por event_id. E5 es solo simulacion.
 Reglas: E2-E5 NO se liquidan como ganadas automaticamente. El CLV se congela en
 la ultima lectura antes del inicio del evento (cierre aproximado, resolucion 2 h).
 """
@@ -23,8 +25,8 @@ BRANCH = "app-data"
 H = {"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json"}
 CO = timezone(timedelta(hours=-5))
 CAPS = {"E1": 4, "E2": 5, "E3": 5, "E4": 4, "E5": 2}
-FIELDS = ["fecha_co", "ts_utc", "estrategia", "event_id", "evento", "deporte", "commence", "sel", "casa",
-          "cuota", "p_fair", "fair_odd", "ev_pct", "min_cuota", "stake", "fair_cierre", "clv_pct",
+FIELDS = ["fecha_co", "ts_utc", "estrategia", "familia", "event_id", "evento", "deporte", "commence", "sel", "casa",
+          "cuota", "p_fair", "p_power", "fair_odd", "ev_pct", "ev_power", "min_cuota", "stake", "fair_cierre", "clv_pct",
           "ts_cierre", "estado", "resultado"]
 
 
@@ -86,8 +88,10 @@ def main():
 
     # ------------------------------------------------------------ personales_snapshot.json
     snap_out = {"ts_utc": snap["ts_utc"], "eventos": len(events),
+                "devig": "shin (principal) + power (stress-test)",
                 "top_por_estrategia": {k: (picks[k][0] if picks[k] else None) for k in CAPS},
-                "top10": picks["top10"], "meta": picks["meta"]}
+                "familia_value": picks["VALUE"], "top10_ev": picks["top10"], "top10_prob": picks["top10_prob"],
+                "meta": picks["meta"]}
     rmw("personales_snapshot.json", lambda _t: json.dumps(snap_out, ensure_ascii=False, default=str),
         "snapshot: personales")
 
@@ -121,7 +125,9 @@ def main():
                 r["clv_pct"] = round((cuota * fp - 1) * 100, 2)
                 r["ts_cierre"] = snap["ts_utc"]
         # 2) nuevos picks con topes diarios por estrategia
-        seen = {(r["estrategia"], r["event_id"]) for r in rows}
+        fam = lambda k: S.STRATS[k]["familia"]
+        # Familia Value (E2/E3/E4): un partido se registra una sola vez en toda la familia
+        seen = {(r.get("familia") or fam(r["estrategia"]), r["event_id"]) for r in rows}
         for k, cap in CAPS.items():
             used = sum(1 for r in rows if r["estrategia"] == k and r["fecha_co"] == today)
             for p in picks[k]:
@@ -138,19 +144,20 @@ def main():
                            "deporte": f"{a['deporte']} + {b['deporte']}", "commence": p["commence"],
                            "sel": f"{a['sel']} | {b['sel']}", "casa": f"{a['casa']} | {b['casa']}",
                            "cuota": p["cuota"], "p_fair": round(a["p_fair"] * b["p_fair"], 4),
-                           "fair_odd": round(1 / (a["p_fair"] * b["p_fair"]), 3), "ev_pct": p["ev"],
+                           "fair_odd": round(1 / (a["p_fair"] * b["p_fair"]), 3), "ev_pct": p["ev"], "ev_power": p["ev_power"],
                            "min_cuota": p["min_cuota"], "stake": 1000}
                 else:
                     row = {"event_id": p["event_id"], "evento": p["evento"], "deporte": p["deporte"],
                            "commence": p["commence"], "sel": p["sel"], "casa": p["casa"], "cuota": p["cuota"],
-                           "p_fair": round(p["p_fair"], 4), "fair_odd": p["fair_odd"], "ev_pct": p["ev"],
+                           "p_fair": round(p["p_fair"], 4), "p_power": round(p["p_power"], 4),
+                           "fair_odd": p["fair_odd"], "ev_pct": p["ev"], "ev_power": p["ev_power"],
                            "min_cuota": p["min_cuota"], "stake": p["stake"]}
-                if (k, row["event_id"]) in seen:
+                if (fam(k), row["event_id"]) in seen:
                     continue
-                row.update({"fecha_co": today, "ts_utc": snap["ts_utc"], "estrategia": k,
+                row.update({"fecha_co": today, "ts_utc": snap["ts_utc"], "estrategia": k, "familia": fam(k),
                             "fair_cierre": "", "clv_pct": "", "ts_cierre": "", "estado": "ABIERTA", "resultado": ""})
                 rows.append(row)
-                seen.add((k, row["event_id"]))
+                seen.add((fam(k), row["event_id"]))
                 used += 1
         out = io.StringIO()
         w = csv.DictWriter(out, fieldnames=FIELDS, extrasaction="ignore")
@@ -186,7 +193,9 @@ def main():
                 fp *= f
             if fp and a.get("cuota_tomada"):
                 a["fair_cierre"] = round(1 / fp, 3)
+                a["p_cierre"] = round(fp, 4)       # prob Shin de cierre: Brier del mercado
                 a["clv_pct"] = round((float(a["cuota_tomada"]) * fp - 1) * 100, 2)
+                a["clv_cierre"] = a["clv_pct"]
                 a["ts_cierre"] = snap["ts_utc"]
                 changed = True
         return json.dumps(data, ensure_ascii=False, indent=1) if changed else None

@@ -196,7 +196,7 @@ nav.island .badge{position:absolute;top:6px;right:12px;width:8px;height:8px;bord
 .sheet h2{margin:0 0 6px;font-size:19px}
 .field{display:block;margin:12px 0}
 .field span{display:block;font-size:12px;color:var(--mu);font-weight:600;margin-bottom:6px}
-.field input,.field select{width:100%;padding:14px;border-radius:14px;border:1px solid var(--line);background:rgba(10,22,40,.7);color:var(--tx);
+.field input,.field select{min-height:52px;width:100%;padding:14px;border-radius:14px;border:1px solid var(--line);background:rgba(10,22,40,.7);color:var(--tx);
   font-family:var(--mono);font-size:17px;outline:none}
 .field input:focus{border-color:var(--b);box-shadow:0 0 0 3px rgba(59,130,246,.25)}
 .row{display:flex;gap:10px}
@@ -461,6 +461,7 @@ function renderPanel() {
     <div class="verdict" style="background:${verdict[0]};color:${verdict[1]}">${verdict[2]}</div>
   </div>
 
+  ${auditorCard()}
   <div class="card enter" style="animation-delay:.2s">
     <h3>PnL acumulado (estresado)<span class="sp"></span><span class="num sm" style="color:var(--tx)">${sgn(P.pnl_estresado)}</span></h3>
     ${spark(P.curva)}
@@ -520,24 +521,31 @@ function renderHoy(fresh) {
     ${ab.length ? `<div class="lbl" style="margin:22px 4px 0">Abiertas de días anteriores</div>${ab.map(x => arbCard(x, false)).join('')}` : ''}`;
 }
 
+let topSort = localStorage.getItem('v4top') || 'ev';
+const CASAS_CO = ['BetPlay', 'Wplay', 'Betsson CO', 'Rushbet', 'Codere CO', 'Yajuego', 'Zamba', 'Luckia CO', 'Otra'];
+const isStale = () => S.snapshot && S.snapshot.edad_min > (S.snapshot.historica_min || 30);
+const STALE = '<span class="chip" style="background:rgba(245,158,11,.15);color:#FBBF24;border-color:rgba(245,158,11,.5);white-space:normal">⚠ SEÑAL HISTÓRICA (verificar cuota en casa local)</span>';
 function pickRow(p, i) {
   return `<div class="rk"><div class="pos">${i + 1}</div><div style="min-width:0">
     <div style="font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${ICON(p.deporte)} ${esc(p.sel)}</div>
     <div class="xs mu" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.evento)} · ${esc(p.deporte)}</div>
     <div class="xs mu" style="margin-top:2px">🕒 ${hhmm(p.commence)} · <span data-until="${p.commence}">${until(p.commence)}</span> · ${esc(p.casa)}</div>
-    <div class="xs" style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap"><span class="g">Prob ${p.prob}%</span><span class="y">EV +${(+p.ev).toFixed(1)}%</span><span class="mu">Mín. <b class="num" style="color:var(--tx)">${p.min_cuota}</b></span>${(p.encaja || []).map(e => `<span class="chip b" style="padding:1px 6px">${e}</span>`).join('')}</div>
+    <div class="xs" style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap"><span class="y">EV +${(+p.ev).toFixed(1)}%</span><span class="g">Prob ${p.prob}%</span><span class="mu">Power +${(+p.ev_power).toFixed(1)}%</span><span class="mu">Mín. <b class="num" style="color:var(--tx)">${p.min_cuota}</b></span>${(p.encaja || []).map(e => `<span class="chip b" style="padding:1px 6px">Value·${e}</span>`).join('')}</div>
     <div class="probbar"><i style="width:${p.prob}%"></i></div></div>
     <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end"><button class="cp" data-copy="${p.cuota}">${(+p.cuota).toFixed(2)}</button>
       <button class="ghost bl xs" data-reg='${esc(JSON.stringify(slim(p)))}'>Tomar</button></div></div>`;
 }
 const slim = p => ({estrategia: p.estrategia, event_id: p.event_id, evento: p.evento, deporte: p.deporte, sel: p.sel, casa: p.casa,
-  cuota_sugerida: p.cuota, stake: p.stake || 1000, commence: p.commence, prob: p.prob, ev: p.ev, min_cuota: p.min_cuota});
+  cuota_sugerida: p.cuota, stake: p.stake || 1000, commence: p.commence, prob: p.prob, ev: p.ev, min_cuota: p.min_cuota,
+  p_shin_esperada: p.p_fair != null ? +(+p.p_fair).toFixed(4) : (p.prob ? +(p.prob / 100).toFixed(4) : null)});
 const NOEDGE = '<div class="empty sm" style="margin-top:10px">Sin ventaja real ahora. No forzamos picks.</div>';
 function kv(l, v, cls = '') { return `<div class="stat" style="padding:10px"><div class="lbl" style="font-size:10px">${l}</div><div class="num ${cls}" style="font-size:16px;font-weight:700;margin-top:3px">${v}</div></div>`; }
 
 function stratCard(k) {
   const E = S.estrategias, meta = E.meta[k], lst = E[k] || [];
   const p = lst[0];
+  const fam = meta.familia === 'VALUE' ? '<span class="chip b">Familia Value</span>' : '';
+  const sim = meta.solo_sim ? '<span class="chip r">Solo Simulación / No Real</span>' : '';
   let body = NOEDGE;
   if (p && k === 'E1') body = `<div style="margin-top:10px;font-weight:700">${ICON(p.deporte)} ${esc(p.evento)}</div>
     <div class="xs mu">${esc(p.deporte)} · 🕒 ${hhmm(p.commence)} · <span data-until="${p.commence}">${until(p.commence)}</span></div>
@@ -545,62 +553,81 @@ function stratCard(k) {
     <div class="ft"><span class="chip y">⚡ Margen ${p.margen}%</span><span class="chip g">+${cop(p.ganancia)}</span></div>`;
   else if (p && k === 'E5') body = `${p.patas.map(l => `<div style="margin-top:10px;font-weight:700;font-size:13px">${ICON(l.deporte)} ${esc(l.sel)} <span class="mu">· ${esc(l.evento)}</span></div>
       <div class="xs mu">🕒 ${hhmm(l.commence)} · ${esc(l.casa)} @ <b class="num" style="color:var(--tx)">${l.cuota}</b> · Prob ${l.prob}% · EV +${l.ev}%</div>`).join('')}
-    <div class="grid2" style="margin-top:10px">${kv('Cuota combo', p.cuota, 'y')}${kv('Mín. ejecutable', p.min_cuota)}${kv('Prob justa', p.prob + '%', 'g')}${kv('EV compuesto', '+' + p.ev + '%', 'g')}</div>
-    <button class="ghost bl sm" style="margin-top:10px;width:100%" data-reg='${esc(JSON.stringify({estrategia: 'E5', event_id: p.patas.map(l => l.event_id).join('+'), evento: p.patas.map(l => l.evento).join(' + '), deporte: 'Combinada', sel: p.patas.map(l => l.sel).join(' + '), casa: p.patas.map(l => l.casa).join(' / '), cuota_sugerida: p.cuota, stake: 1000, commence: p.commence, prob: p.prob, ev: p.ev, min_cuota: p.min_cuota}))}'>Tomar apuesta</button>`;
+    <div class="grid2" style="margin-top:10px">${kv('Cuota combo', p.cuota, 'y')}${kv('Mín. ejecutable', p.min_cuota)}${kv('Prob Shin', p.prob + '%', 'g')}${kv('EV Shin / Power', '+' + p.ev + '% / +' + p.ev_power + '%', 'g')}</div>
+    <div class="xs mu" style="margin-top:8px">Se registra solo en el simulador. No se ofrece para apuesta real.</div>`;
   else if (p) body = `<div style="margin-top:10px;font-weight:700">${ICON(p.deporte)} ${esc(p.sel)}</div>
     <div class="xs mu">${esc(p.evento)} · ${esc(p.deporte)}</div>
     <div class="xs mu" style="margin-top:2px">🕒 ${hhmm(p.commence)} · <span data-until="${p.commence}">${until(p.commence)}</span></div>
     ${legHtml(p.casa, `Cuota detectada · Kelly ${cop(p.stake)}`, p.cuota, p.stake)}
-    <div class="grid2" style="margin-top:10px">${kv('Prob justa', p.prob + '%', 'g')}${kv('EV', '+' + p.ev + '%', 'g')}${kv('Fair odd', p.fair_odd)}${kv('Mín. ejecutable', p.min_cuota, 'y')}</div>
+    <div class="grid2" style="margin-top:10px">${kv('Prob Shin', p.prob + '%', 'g')}${kv('EV Shin / Power', '+' + p.ev + '% / +' + p.ev_power + '%', 'g')}${kv('Fair odd', p.fair_odd)}${kv('Mín. ejecutable', p.min_cuota, 'y')}</div>
     <button class="ghost bl sm" style="margin-top:10px;width:100%" data-reg='${esc(JSON.stringify(slim(p)))}'>Tomar apuesta</button>`;
-  return `<div class="card strat"><div style="display:flex;gap:8px;align-items:center"><span class="tag">${k}</span><b style="font-size:14px">${esc(meta.nombre)}</b><span class="sp" style="flex:1"></span><span class="chip">${lst.length} señal(es)</span></div>
-    <div class="xs mu" style="margin-top:6px">${esc(meta.desc)}</div>${body}</div>`;
+  return `<div class="card strat"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="tag">${k}</span><b style="font-size:14px">${esc(meta.nombre)}</b><span class="sp" style="flex:1"></span><span class="chip">${lst.length}</span></div>
+    <div class="ft" style="margin-top:6px">${fam}${sim}</div><div class="xs mu" style="margin-top:6px">${esc(meta.desc)}</div>${body}</div>`;
 }
 
+function milestone(label, n) {
+  const pct = Math.min(100, n / 200 * 100);
+  return `<div style="margin-top:12px"><div class="xs" style="display:flex"><b>${label}</b><span class="sp" style="flex:1"></span><span class="num mu">${n} / 200</span></div>
+    <div style="position:relative;height:10px;border-radius:6px;background:rgba(139,163,199,.15);margin-top:6px;overflow:visible">
+      <i style="position:absolute;left:0;top:0;bottom:0;width:${pct}%;border-radius:6px;background:linear-gradient(90deg,var(--b),${n >= 200 ? 'var(--g)' : '#60a5fa'})"></i>
+      <span style="position:absolute;left:25%;top:-3px;bottom:-3px;width:2px;background:${n >= 50 ? 'var(--g)' : 'var(--y)'}"></span></div>
+    <div class="xs mu" style="display:flex;margin-top:4px"><span style="margin-left:calc(25% - 30px)">50 · Chequeo técnico ${n >= 50 ? '✓' : ''}</span><span class="sp" style="flex:1"></span><span>200 · Gate piloto real ${n >= 200 ? '✓' : ''}</span></div></div>`;
+}
 function auditorCard() {
-  const r = S.personal_res, cal = r.acierto != null && r.prob_esperada != null ? r.acierto - r.prob_esperada : null;
-  const msg = !r.cerradas ? 'Toma y cierra apuestas para medir si las probabilidades se cumplen.'
-    : r.cerradas < 30 ? `Muestra pequeña (n=${r.cerradas}): con menos de 30 apuestas la diferencia es ruido.`
-    : Math.abs(cal) <= 5 ? 'Calibración sana: aciertas cerca de lo esperado.' : cal > 0 ? 'Aciertas más de lo esperado (posible suerte o modelo conservador).' : 'Aciertas menos de lo esperado: revisa ejecución y cuotas tomadas.';
-  return `<div class="card enter"><h3>Mini-auditor de probabilidad<span class="sp"></span><span class="chip">n = ${r.cerradas}</span></h3>
-    <div class="grid2">${kv('Aciertos reales', r.acierto == null ? '—' : r.acierto + '%', r.acierto == null ? 'mu' : '')}${kv('Prob. esperada prom.', r.prob_esperada == null ? '—' : r.prob_esperada + '%', 'mu')}
-    ${kv('CLV real prom.', r.clv == null ? '—' : (r.clv > 0 ? '+' : '') + r.clv + '%' + ` (n=${r.clv_n})`, r.clv == null ? 'mu' : r.clv > 0 ? 'g' : 'r')}${kv('PnL real', sgn(r.pnl), r.pnl >= 0 ? 'g' : 'r')}</div>
-    ${cal != null ? `<div class="bar" style="margin-top:12px;height:8px"><i style="width:${Math.min(100, r.acierto)}%;background:linear-gradient(90deg,var(--g),#86efac)"></i></div>
-      <div class="bar" style="margin-top:4px;height:8px"><i style="width:${Math.min(100, r.prob_esperada)}%"></i></div>
-      <div class="xs mu" style="margin-top:4px">Verde: aciertos reales · Azul: probabilidad esperada · Diferencia <b class="${cal >= 0 ? 'g' : 'r'}">${cal > 0 ? '+' : ''}${cal.toFixed(1)} pts</b></div>` : ''}
-    <div class="xs mu" style="margin-top:8px">${msg} ${r.pendientes ? `· ${r.pendientes} pendiente(s)` : ''}${r.void ? ` · ${r.void} void` : ''}</div></div>`;
+  const r = S.personal_res, v = S.validacion || {real_n: 0, sim_n: 0};
+  const bri = r.brier, bm = r.brier_mercado;
+  const briTxt = bri == null ? '—' : bri.toFixed(3) + (bm != null ? ` vs ${bm.toFixed(3)}` : '');
+  const briCls = bri == null || bm == null ? '' : bri <= bm ? 'g' : 'r';
+  const msg = !r.cerradas ? 'Toma y cierra apuestas para medir calibración. Brier: menor es mejor; si es ≤ al del mercado al cierre, tu probabilidad es tan buena como la de cierre.'
+    : r.cerradas < 50 ? `Muestra pequeña (n=${r.cerradas}). Antes de 50 apuestas, cualquier diferencia es ruido.`
+    : bri != null && bm != null ? (bri <= bm ? 'Tu Brier iguala o supera al mercado de cierre.' : 'Tu Brier es peor que el del mercado de cierre: revisa ejecución y cuotas.') : '';
+  return `<div class="card enter"><h3>Auditor · CLV + Brier + ROI<span class="sp"></span><span class="chip">n = ${r.cerradas}</span></h3>
+    <div class="grid2">${kv('CLV promedio', r.clv == null ? '—' : (r.clv > 0 ? '+' : '') + r.clv + '%' + ` (n=${r.clv_n})`, r.clv == null ? 'mu' : r.clv > 0 ? 'g' : 'r')}
+    ${kv('Brier tú vs mercado', briTxt, briCls)}
+    ${kv('ROI s/ volumen', r.roi_volumen == null ? '—' : (r.roi_volumen > 0 ? '+' : '') + r.roi_volumen + '%', r.roi_volumen == null ? 'mu' : r.roi_volumen >= 0 ? 'g' : 'r')}
+    ${kv('ROI s/ banca $60.000', (r.roi_banca > 0 ? '+' : '') + r.roi_banca + '%', r.roi_banca >= 0 ? 'g' : 'r')}
+    ${kv('Aciertos vs esperado', r.acierto == null ? '—' : `${r.acierto}% / ${r.prob_esperada ?? '—'}%`)}${kv('PnL real', sgn(r.pnl), r.pnl >= 0 ? 'g' : 'r')}</div>
+    ${milestone('Apuestas reales cerradas', v.real_n)}${milestone('Simulación con CLV', v.sim_n)}
+    <div class="xs mu" style="margin-top:10px">${msg}${r.pendientes ? ` · ${r.pendientes} pendiente(s)` : ''}${r.void ? ` · ${r.void} void` : ''}</div></div>`;
 }
 
 function simCard() {
   const rows = S.simulador || [];
-  return `<div class="card enter"><h3>Simulador 5 estrategias<span class="sp"></span><span class="chip">sim_estrategias.csv</span></h3>
-    ${rows.map(r => `<div class="hrow"><div style="display:flex;gap:8px;align-items:center"><span class="tag" style="font-family:var(--mono);font-weight:800;font-size:12px;color:#93c5fd">${r.k}</span><b style="flex:1;font-size:13px">${esc(r.nombre)}</b><span class="chip">${r.hoy}/${r.cap} hoy</span></div>
+  const line = (r, sub) => `<div class="hrow" style="${sub ? 'padding-left:16px' : ''}"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="tag" style="font-family:var(--mono);font-weight:800;font-size:12px;color:#93c5fd">${r.k}</span><b style="flex:1;font-size:13px">${esc(r.nombre)}</b>${r.solo_sim ? '<span class="chip r">Solo Simulación</span>' : ''}<span class="chip">${r.hoy}/${r.cap} hoy</span></div>
       <div class="xs mu" style="margin-top:4px;display:flex;gap:10px;flex-wrap:wrap"><span>n = <b style="color:var(--tx)">${r.n}</b></span><span>abiertas ${r.abiertas}</span><span>EV prom ${r.ev == null ? '—' : r.ev + '%'}</span>
-      <span class="${r.clv == null ? '' : r.clv > 0 ? 'g' : 'r'}">CLV ${r.clv == null ? '—' : (r.clv > 0 ? '+' : '') + r.clv + '%'} (n=${r.clv_n})</span>${r.clv_pos != null ? `<span>CLV+ ${r.clv_pos}%</span>` : ''}</div></div>`).join('')}
-    <div class="xs mu" style="margin-top:8px">Se registra solo en cada escaneo (0 créditos extra). E2–E5 no se liquidan automáticamente: el CLV es la métrica objetiva.</div></div>`;
+      <span class="${r.clv == null ? '' : r.clv > 0 ? 'g' : 'r'}">CLV ${r.clv == null ? '—' : (r.clv > 0 ? '+' : '') + r.clv + '%'} (n=${r.clv_n})</span>${r.clv_pos != null ? `<span>CLV+ ${r.clv_pos}%</span>` : ''}</div></div>`;
+  return `<div class="card enter"><h3>Simulador · 3 familias<span class="sp"></span><span class="chip">sim_estrategias.csv</span></h3>
+    ${rows.map(r => line(r) + (r.regimenes || []).map(x => line(x, true)).join('')).join('')}
+    <div class="xs mu" style="margin-top:8px">Se registra solo en cada escaneo (0 créditos extra). Familia Value cuenta cada partido una sola vez. E2–E5 no se liquidan automáticamente: el CLV es la métrica objetiva.</div></div>`;
 }
 
 function renderPers() {
   const sn = S.snapshot, E = S.estrategias, pr = S.personal_res;
   const refresh = holdBtn('scan', 'Refrescar ahora (−1 crédito)', S.creditos.bloqueado || S.cooldowns.scan > 0 || !S.config.odds, S.cooldowns.scan > 0 ? `Espera ${S.cooldowns.scan} s` : '');
+  const ex = pr.expo_alerta || [];
   const tracker = `<div class="card enter"><h3>Mis apuestas reales<span class="sp"></span><span class="chip ${pr.pnl >= 0 ? 'g' : 'r'}">${sgn(pr.pnl)}</span></h3>
+    ${ex.map(e => `<div class="banner" style="margin-top:0"><span>⚠️</span><div><b>Exposición ${e.pct}% de la banca en un partido</b><div class="sm mu">${esc(e.evento || e.event_id)} · ${cop(e.stake)} pendientes (máx 8% = ${cop(pr.expo_max)})</div></div></div>`).join('')}
     ${(S.personal || []).map(p => `<div class="hrow"><div style="display:flex;gap:8px;align-items:center"><span class="tag" style="font-family:var(--mono);font-size:11px;color:#93c5fd">${esc(p.estrategia || '')}</span>
       <b style="font-size:13px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.sel)}</b>
-      <span class="chip ${p.resultado === 'ganada' ? 'g' : p.resultado === 'perdida' ? 'r' : p.resultado === 'pendiente' ? 'y' : ''}">${esc(p.resultado === 'nula' ? 'void' : p.resultado)}</span></div>
-      <div class="xs mu" style="margin-top:4px">${esc(p.evento)} · ${esc(p.casa)} · @<b class="num">${p.cuota_tomada}</b> · ${cop(p.stake)}${p.prob ? ` · prob ${p.prob}%` : ''}${p.clv_pct != null ? ` · <span class="${p.clv_pct > 0 ? 'g' : 'r'}">CLV ${p.clv_pct > 0 ? '+' : ''}${p.clv_pct}%</span>` : ''}</div>
-      ${p.resultado === 'pendiente' ? `<div class="seg" style="grid-template-columns:repeat(4,1fr)">${[['ganada', '✓ Ganada'], ['perdida', '✕ Perdida'], ['void', '↺ Void'], ['borrar', '🗑']].map(([k, l]) => `<button data-pres="${k}" data-pid="${esc(p.id)}">${l}</button>`).join('')}</div>` : ''}</div>`).join('') || '<div class="empty sm">Toca "Tomar apuesta" en cualquier pick para registrar lo que apuestes en tu casa real. Queda separado de la simulación.</div>'}
+      <span class="chip ${p.resultado === 'ganada' ? 'g' : p.resultado === 'perdida' ? 'r' : p.resultado === 'pendiente' ? 'y' : ''}">${esc(p.resultado === 'nula' ? 'void' : p.resultado)}${p.y != null ? ` · ${p.y}` : ''}</span></div>
+      <div class="xs mu" style="margin-top:4px">${esc(p.evento)} · <b style="color:var(--tx)">${esc(p.casa_local || p.casa)}</b> @<b class="num">${p.cuota_local_tomada ?? p.cuota_tomada}</b> · ${cop(p.stake)}${p.p_shin_esperada ? ` · p Shin ${(p.p_shin_esperada * 100).toFixed(1)}%` : p.prob ? ` · prob ${p.prob}%` : ''}${(p.clv_cierre ?? p.clv_pct) != null ? ` · <span class="${(p.clv_cierre ?? p.clv_pct) > 0 ? 'g' : 'r'}">CLV ${(p.clv_cierre ?? p.clv_pct) > 0 ? '+' : ''}${p.clv_cierre ?? p.clv_pct}%</span>` : ''}</div>
+      ${p.resultado === 'pendiente' ? `<div class="seg" style="grid-template-columns:repeat(4,1fr)">${[['ganada', '✓ Ganada'], ['perdida', '✕ Perdida'], ['void', '↺ Void'], ['borrar', '🗑']].map(([k, l]) => `<button data-pres="${k}" data-pid="${esc(p.id)}">${l}</button>`).join('')}</div>` : ''}</div>`).join('') || '<div class="empty sm">Toca "Tomar apuesta" en cualquier pick para registrar lo que apuestes en tu casa local. Queda separado de la simulación.</div>'}
   </div>`;
   if (!E) { $('#v-pers').innerHTML = auditorCard() + `<div class="card"><h3>Personales</h3><div class="empty">Aún no hay cuotas. Se llenan solas en cada escaneo del cron (0 créditos).</div><div style="margin-top:12px">${refresh}</div></div>` + tracker + simCard(); return; }
-  const stale = sn.edad_min > 45;
+  const top = topSort === 'prob' ? (E.top10_prob || E.top10) : E.top10;
   $('#v-pers').innerHTML = auditorCard() + `
-  <div class="card enter"><h3>Mercado<span class="sp"></span><span class="chip ${stale ? 'r' : 'g'}">${sn.fuente === 'manual' ? 'Manual' : 'Cron'} · <span data-ago="${sn.ts}">${ago(sn.ts)}</span></span></h3>
-    <div class="sm mu">${sn.eventos} eventos con cuotas h2h. Valida en tu casa que la cuota sea ≥ la <b style="color:var(--tx)">mínima ejecutable</b> = fair odd × 1,015.</div>
+  <div class="card enter"><h3>Frescura del mercado<span class="sp"></span><span class="chip ${isStale() ? '' : 'g'}">${sn.fuente === 'manual' ? 'Manual' : 'Cron'}</span></h3>
+    <div class="grid2">${kv('captured_at', `${hhmm(sn.ts)} · <span data-ago="${sn.ts}">${ago(sn.ts)}</span>`)}${kv('last_update API', sn.last_update ? `${hhmm(sn.last_update)} · <span data-ago="${sn.last_update}">${ago(sn.last_update)}</span>` : '—')}</div>
+    ${isStale() ? `<div style="margin-top:10px">${STALE}</div>` : ''}
+    <div class="sm mu" style="margin-top:10px">${sn.eventos} eventos h2h. Prob. justa por <b style="color:var(--tx)">Shin</b> vs Pinnacle; cada señal también debe ser +EV con Power. Valida en tu casa que la cuota sea ≥ la <b style="color:var(--tx)">mínima ejecutable</b> = (1/p_shin) × 1,015.</div>
     <div style="margin-top:12px">${refresh}</div><div class="xs mu" style="margin-top:8px">Confirmación + enfriamiento 60 s · bloqueado con menos de ${S.creditos.minimo} créditos</div></div>
-  <div class="lbl" style="margin:18px 4px 4px">A · 1 pick top por estrategia · desliza →</div>
+  <div class="lbl" style="margin:18px 4px 4px">A · E1 · Familia Value (E2/E3/E4) · E5 simulación · desliza →</div>
   <div class="hscroll">${['E1', 'E2', 'E3', 'E4', 'E5'].map(stratCard).join('')}</div>
-  <div class="card enter"><h3>B · Top 10 por probabilidad justa<span class="sp"></span><span class="chip y">EV ≥ 1.5%</span></h3>
-    <div class="xs mu" style="margin-bottom:4px">Mayor a menor prob. justa · Devig Power vs Pinnacle · ≥ 6 casas · inicio en 1–10 h</div>
-    ${E.top10.length ? E.top10.map(pickRow).join('') : '<div class="empty sm">Sin ventaja real ahora: ningún pick cumple EV ≥ 1.5% vs Pinnacle en este corte.</div>'}</div>` + tracker + simCard();
+  <div class="card enter"><h3>B · Top 10<span class="sp"></span><span class="chip y">EV Shin ≥ 1.5% · Power &gt; 0</span></h3>
+    <div class="filters" style="margin:0 0 4px;padding:0"><button data-tops="ev" class="${topSort === 'ev' ? 'on' : ''}">Por EV %</button><button data-tops="prob" class="${topSort === 'prob' ? 'on' : ''}">Por probabilidad justa</button></div>
+    ${isStale() ? `<div style="margin:6px 0">${STALE}</div>` : ''}
+    <div class="xs mu" style="margin-bottom:4px">Un partido por fila · ≥ 6 casas · inicio en 1–10 h</div>
+    ${top.length ? top.map(pickRow).join('') : '<div class="empty sm">Sin ventaja real ahora: ningún pick cumple EV Shin ≥ 1.5% y Power &gt; 0 en este corte.</div>'}</div>` + tracker + simCard();
 }
 
 function renderEV() {
@@ -644,8 +671,8 @@ function renderMas() {
     <li>Meta del comité: <b class="y">+$7.650 estresados (+12,75%)</b> con 12–16 arbitrajes cerrados</li>
     <li>Auditoría hasta <b>dom 20 dic</b>: ≥ 8 arbitrajes, 0 patas sin cubrir, CLV &gt; 0, ejecución ≥ 70%</li>
     <li>Validación por CLV antes de dinero real · ML apagado hasta 200+ muestras</li></ul></div>
-  <div class="card enter"><h3>Estrategias en simulación</h3>${S.estrategias ? Object.entries(S.estrategias.meta).map(([k, m]) => `<div class="hrow"><b class="bl num">${k}</b> · <b>${esc(m.nombre)}</b><div class="xs mu">${esc(m.desc)} · máx ${m.max_dia}/día</div></div>`).join('') : '<div class="empty sm">Disponibles tras el primer snapshot de cuotas.</div>'}
-    <div class="xs mu" style="margin-top:8px">El registro automático y la comparativa de las 5 estrategias llegan en la fase 2.</div></div>
+  <div class="card enter"><h3>Estrategias en simulación</h3>${S.estrategias ? Object.entries(S.estrategias.meta).map(([k, m]) => `<div class="hrow"><b class="bl num">${k}</b> · <b>${esc(m.nombre)}</b> ${m.familia === 'VALUE' ? '<span class="chip b">Familia Value</span>' : ''}${m.solo_sim ? '<span class="chip r">Solo Simulación / No Real</span>' : ''}<div class="xs mu">${esc(m.desc)} · máx ${m.max_dia}/día</div></div>`).join('') : '<div class="empty sm">Disponibles tras el primer snapshot de cuotas.</div>'}
+    <div class="xs mu" style="margin-top:8px">Devig Shin vs Pinnacle (principal) + Power (stress-test): una señal solo vale si pasa ambos. Familia Value deduplicada por partido.</div></div>
   <div class="card enter"><h3>Sistema</h3><div class="sm mu">Sincroniza cada ${S.sync.cada_s} s · última <span data-ago="${S.sync.ok}">${ago(S.sync.ok)}</span></div>
     <div class="row" style="margin-top:12px"><button class="ghost bl" id="refresh" style="flex:1">↻ Sincronizar</button><button class="ghost" id="logout" style="flex:1">Cerrar sesión</button></div></div>`;
 }
@@ -698,6 +725,7 @@ document.addEventListener('click', async e => {
     try { await api('/api/personal', {id: t.dataset.pid, resultado: t.dataset.pres}); toast('Tracker actualizado', 'ok', 1800); } catch (err) { toast(esc(err.message), 'err'); }
     return;
   }
+  if (t.dataset.tops) { topSort = t.dataset.tops; localStorage.setItem('v4top', topSort); renderPers(); return; }
   if (t.dataset.ft) { histFilter.tipo = t.dataset.ft; renderMas(); return; }
   if (t.dataset.fd) { histFilter.dep = t.dataset.fd; renderMas(); return; }
   if (t.id === 'csv') return exportCSV();
@@ -706,22 +734,31 @@ document.addEventListener('click', async e => {
 });
 
 function regSheet(p) {
-  const minc = p.min_cuota ? +p.min_cuota : null;
+  const minc = p.min_cuota ? +p.min_cuota : null, expo = (S.personal_res.exposicion || {}), maxE = S.personal_res.expo_max || 4800;
+  const prev = String(p.event_id || '').split('+').reduce((a, e) => Math.max(a, expo[e] || 0), 0);
+  const lastCasa = localStorage.getItem('v4casa') || 'BetPlay';
   sheet(`<h2>Tomar apuesta</h2><div class="mu sm">${esc(p.estrategia)} · ${esc(p.evento)}</div>
-    <div style="margin-top:8px;font-weight:700">${esc(p.sel)} <span class="mu sm">· ${esc(p.casa)} @ ${p.cuota_sugerida}</span></div>
-    ${minc ? `<div class="xs mu" style="margin-top:4px">Mínima ejecutable: <b class="y num">${minc}</b>${p.prob ? ` · prob justa ${p.prob}%` : ''}</div>` : ''}
-    <div class="row"><label class="field" style="flex:1"><span>Cuota real tomada</span><input id="fc" inputmode="decimal" value="${p.cuota_sugerida}"></label>
+    <div style="margin-top:8px;font-weight:700">${esc(p.sel)} <span class="mu sm">· detectada ${esc(p.casa)} @ ${p.cuota_sugerida}</span></div>
+    <div class="xs mu" style="margin-top:4px">${minc ? `Mínima ejecutable (Shin): <b class="y num">${minc}</b>` : ''}${p.p_shin_esperada ? ` · p Shin ${(p.p_shin_esperada * 100).toFixed(1)}%` : ''}</div>
+    ${isStale() ? `<div style="margin-top:8px">${STALE}</div>` : ''}
+    <label class="field"><span>Casa local</span><select id="fh">${CASAS_CO.map(c => `<option ${c === lastCasa ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+    <div class="row"><label class="field" style="flex:1"><span>Cuota local tomada</span><input id="fc" inputmode="decimal" value="${p.cuota_sugerida}"></label>
     <label class="field" style="flex:1"><span>Stake real (COP)</span><input id="fs" inputmode="numeric" value="${p.stake}"></label></div>
     <div id="warn" class="xs r" style="min-height:16px"></div>
     <div class="row"><button class="ghost" style="flex:1" id="cancel">Cancelar</button><button class="act" style="flex:2" id="go"><span>Guardar</span></button></div>`);
-  const chk = () => { const c = parseFloat($('#fc').value.replace(',', '.')); $('#warn').textContent = minc && c < minc ? `⚠ ${c} está por debajo de la mínima ejecutable (${minc}): sin ventaja real.` : ''; };
-  $('#fc').oninput = chk; chk();
+  const num = v => parseFloat(String(v).replace(/\./g, '').replace(',', '.'));
+  const chk = () => { const c = parseFloat($('#fc').value.replace(',', '.')), st = num($('#fs').value), w = [];
+    if (minc && c < minc) w.push(`⚠ ${c} está por debajo de la mínima ejecutable (${minc}): sin ventaja real.`);
+    if (prev + st > maxE) w.push(`⚠ Exposición en este partido: ${cop(prev + st)} (${((prev + st) / 600).toFixed(1)}% de la banca, máx 8%).`);
+    $('#warn').innerHTML = w.join('<br>'); };
+  $('#fc').oninput = chk; $('#fs').oninput = chk; chk();
   $('#cancel').onclick = closeSheet;
   $('#go').onclick = async () => {
-    const c = parseFloat($('#fc').value.replace(',', '.')), s = parseFloat($('#fs').value.replace(/\./g, '').replace(',', '.'));
-    if (!(c > 1) || !(s > 0)) return toast('Revisa cuota y stake', 'err');
-    $('#go').disabled = true;
-    try { await api('/api/personal', {...p, cuota_tomada: c, stake: s, resultado: 'pendiente'}); closeSheet(); toast('Guardada en Mis apuestas reales', 'ok'); vib([15, 40, 15]); }
+    const c = parseFloat($('#fc').value.replace(',', '.')), st = num($('#fs').value), casa = $('#fh').value;
+    if (!(c > 1) || !(st > 0)) return toast('Revisa cuota y stake', 'err');
+    localStorage.setItem('v4casa', casa); $('#go').disabled = true;
+    try { await api('/api/personal', {...p, casa_local: casa, cuota_local_tomada: c, cuota_tomada: c, stake: st, resultado: 'pendiente'});
+      closeSheet(); toast('Guardada en Mis apuestas reales', 'ok'); vib([15, 40, 15]); }
     catch (err) { $('#go').disabled = false; toast(esc(err.message), 'err', 4500); }
   };
 }
