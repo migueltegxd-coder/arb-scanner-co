@@ -9,7 +9,7 @@ ODDS_API_KEY = os.environ.get("ODDS_API_KEY", "").strip()
 CSV_URL = "https://raw.githubusercontent.com/migueltegxd-coder/arb-scanner-co/main/sim_ledger.csv"
 CO_TZ = timezone(timedelta(hours=-5))
 BANCA_INICIAL = 60000
-ML_TARGET = 50
+CLV_TARGET = 50
 DIV = "\u2500" * 25
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -29,6 +29,18 @@ def cop(val) -> str:
 def progress(n: int, total: int, width: int = 5) -> str:
     filled = min(width, round(width * n / total)) if total else 0
     return "\u25b0" * filled + "\u25b1" * (width - filled)
+
+def devig_power(cuotas):
+    q = [1.0 / c for c in cuotas]
+    lo, hi = 0.5, 1.5
+    for _ in range(40):
+        k = (lo + hi) / 2
+        if sum(qi ** k for qi in q) < 1.0:
+            hi = k
+        else:
+            lo = k
+    k = (lo + hi) / 2
+    return [qi ** k for qi in q]
 
 def sport_icon(dep: str) -> str:
     d = (dep or "").lower()
@@ -73,53 +85,66 @@ def get_risky_value_bets():
         )
         resp.raise_for_status()
     except Exception:
-        return f"\u26a0\ufe0f <b>ERROR DE CONEXI\u00d3N</b>\n{DIV}\nNo se pudo consultar the-odds-api.\n<blockquote>Intenta de nuevo en unos minutos.</blockquote>"
+        return f"\u26a0\ufe0f <b>ERROR DE CONEXI\u00d3N</b>\n{DIV}\nNo se pudo consultar the-odds-api."
 
     remaining = resp.headers.get("x-requests-remaining", "?")
     picks = []
+
     for ev in resp.json():
         bms = ev.get("bookmakers", [])
-        if len(bms) < 5:
+        if len(bms) < 6:
             continue
-        prices_by_out, best_by_out = {}, {}
+        prices_by_out, best_by_out, pin_by_out = {}, {}, {}
         for bm in bms:
+            is_pin = "pinnacle" in bm["title"].lower()
             for mkt in bm.get("markets", []):
                 if mkt["key"] != "h2h":
                     continue
                 for out in mkt["outcomes"]:
                     name, p = out["name"], float(out["price"])
                     prices_by_out.setdefault(name, []).append(p)
+                    if is_pin:
+                        pin_by_out[name] = p
                     if name not in best_by_out or p > best_by_out[name][0]:
                         best_by_out[name] = (p, bm["title"])
         if len(prices_by_out) < 2:
             continue
-        avg_probs = {k: 1.0 / (sum(v) / len(v)) for k, v in prices_by_out.items()}
-        total_p = sum(avg_probs.values())
+
+        names = list(prices_by_out.keys())
+        use_pin = len(pin_by_out) == len(names)
+        ref_odds = [pin_by_out[n] for n in names] if use_pin else [sum(prices_by_out[n]) / len(prices_by_out[n]) for n in names]
+        fair_probs = dict(zip(names, devig_power(ref_odds)))
+
         for name, (best_odd, book) in best_by_out.items():
-            fair_prob = avg_probs[name] / total_p
-            ev_pct = ((fair_prob * best_odd) - 1.0) * 100
+            p_fair = fair_probs[name]
+            ev_pct = ((p_fair * best_odd) - 1.0) * 100
             if 2.10 <= best_odd <= 4.50 and ev_pct >= 2.0:
+                kelly_full = ((best_odd * p_fair) - 1.0) / (best_odd - 1.0)
+                kelly_frac = min(max(kelly_full * 0.25, 0.0), 0.03)
+                stake = max(1000, int(round((BANCA_INICIAL * kelly_frac) / 500) * 500))
                 picks.append({
                     "evento": f"{ev['home_team']} vs {ev['away_team']}",
                     "deporte": ev.get("sport_title", "Deporte"),
                     "sel": name, "cuota": best_odd, "casa": book,
-                    "prob": round(fair_prob * 100, 1), "ev": round(ev_pct, 1),
+                    "prob": round(p_fair * 100, 1), "ev": round(ev_pct, 1),
+                    "stake": stake, "ref": "Pinnacle" if use_pin else "Consenso",
                 })
 
     picks.sort(key=lambda x: x["ev"], reverse=True)
     if not picks:
-        return f"\U0001F4ED <b>SIN +EV ARRIESGADAS</b>\n{DIV}\nNo hay cuotas 2.10\u20134.50 con ventaja ahora.\n<blockquote>\U0001F50B Cr\u00e9ditos API: {remaining}</blockquote>"
+        return f"\U0001F4ED <b>SIN +EV REALES</b>\n{DIV}\nSin cuotas 2.10\u20134.50 con +EV tras Devig Power.\n<blockquote>\U0001F50B Cr\u00e9ditos API: {remaining}</blockquote>"
 
-    lines = [f"\u26a0\ufe0f <b>TOP 3 +EV \u00b7 ARRIESGADAS</b>\n{DIV}\n<i>Cuotas 2.10\u20134.50 \u00b7 Stake ref: $5.000</i>\n"]
+    lines = [f"\u26a0\ufe0f <b>TOP 3 +EV \u00b7 DEVIG POWER</b>\n{DIV}\n<i>Kelly 0.25x (tope 3% banca)</i>\n"]
     for i, p in enumerate(picks[:3], 1):
-        gan = int(5000 * (p["cuota"] - 1))
+        gan = int(p["stake"] * (p["cuota"] - 1))
         lines.append(
             f"<b>{i}. {sport_icon(p['deporte'])} {p['evento']}</b>\n"
-            f"<i>{p['deporte']}</i>\n"
+            f"<i>{p['deporte']} \u00b7 Ref: {p['ref']}</i>\n"
             f"\u00b7 \U0001F3AF <b>{p['sel']}</b> @ <code>{p['cuota']}</code> ({p['casa']})\n"
-            f"\u00b7 \u26a1 +{p['ev']}% EV | Prob: {p['prob']}% | +{cop(gan)}"
+            f"\u00b7 \u26a1 +{p['ev']}% EV | Prob: {p['prob']}%\n"
+            f"\u00b7 \U0001F4B5 Stake Kelly: <code>{cop(p['stake'])}</code> \u2192 +{cop(gan)}"
         )
-    lines.append(f"\n<blockquote>\u26a0\ufe0f Riesgo alto \u00b7 Validar manual\n\U0001F50B Cr\u00e9ditos API: {remaining}</blockquote>")
+    lines.append(f"\n<blockquote>\u26a0\ufe0f Riesgo controlado \u00b7 Validar manual\n\U0001F50B Cr\u00e9ditos API: {remaining}</blockquote>")
     return "\n".join(lines)
 
 def handle_command(cmd):
@@ -128,24 +153,25 @@ def handle_command(cmd):
 
     if cmd == "/reglas":
         return (
-            f"\U0001F4DC <b>REGLAS DEL SISTEMA</b>\n{DIV}\n"
+            f"\U0001F4DC <b>REGLAS V4 (ANTI-OVERFITTING)</b>\n{DIV}\n"
             f"\u00b7 Banca prueba: <b>$60.000 COP</b>\n"
             f"\u00b7 Cupo diario: <b>4 apuestas</b> (\U0001F7E0 2 + \U0001F7E3 2)\n"
-            f"\u00b7 Tope por casa: <b>$15.000 COP</b> ($30k/arb)\n"
-            f"\u00b7 Umbral m\u00ednimo: <b>1.0% margen</b>\n"
-            f"<blockquote>Cierre autom\u00e1tico 3h tras inicio del evento.</blockquote>"
+            f"\u00b7 Zona segura arb: <b>1.5% \u2013 5.0%</b>\n"
+            f"\u00b7 Ventana horaria: <b>1.5h \u2013 12h</b> (min 6 casas)\n"
+            f"\u00b7 +EV: <b>Devig Power</b> + <b>Kelly 0.25x</b> (tope 3%)\n"
+            f"<blockquote>Validaci\u00f3n por CLV antes de dinero real.</blockquote>"
         )
 
     if cmd in ("/start", "/ayuda", "/help"):
         return (
-            f"\U0001F916 <b>ARB SCANNER CO \u00b7 V3</b>\n{DIV}\n"
-            f"Terminal cuantitativa de arbitraje y +EV.\n\n"
+            f"\U0001F916 <b>ARB SCANNER CO \u00b7 V4</b>\n{DIV}\n"
+            f"Terminal cuantitativa (CLV + Devig Power).\n\n"
             f"\U0001F4CA /estado \u2014 Cupos de hoy y \u00faltimo evento\n"
-            f"\U0001F4B0 /banca \u2014 Saldo virtual y ROI %\n"
+            f"\U0001F4B0 /banca \u2014 Saldo, ROI y stress-test slippage\n"
             f"\U0001F4C5 /hoy \u2014 Detalle por deporte de hoy\n"
-            f"\U0001F9E0 /ml \u2014 Progreso del dataset RandomForest\n"
-            f"\u26a0\ufe0f /riesgo \u2014 Top 3 arriesgadas (+EV)\n"
-            f"\U0001F4DC /reglas \u2014 Par\u00e1metros de capital"
+            f"\U0001F9E0 /ml \u2014 M\u00e9tricas CLV y avance de muestra\n"
+            f"\u26a0\ufe0f /riesgo \u2014 Top 3 +EV (Devig Power + Kelly)\n"
+            f"\U0001F4DC /reglas \u2014 Par\u00e1metros V4"
         )
 
     try:
@@ -162,19 +188,21 @@ def handle_command(cmd):
 
     if cmd == "/banca":
         profit = sum(int(float(r.get("ganancia_neta_cop", 0))) for r in rows)
+        stressed_profit = int(profit * 0.85)
         cerradas = sum(1 for r in rows if r.get("estado") == "CERRADA")
         abiertas = len(rows) - cerradas
         roi = (profit / BANCA_INICIAL) * 100
+        roi_st = (stressed_profit / BANCA_INICIAL) * 100
         return (
-            f"\U0001F4B0 <b>BANCA</b>\n{DIV}\n"
+            f"\U0001F4B0 <b>BANCA (V4 STRESS-TEST)</b>\n{DIV}\n"
             f"<pre>{'Inicial:':<12}{cop(BANCA_INICIAL):>12}\n"
-            f"{'Acumulado:':<12}{'+' + cop(profit):>12}\n"
-            f"{'Actual:':<12}{cop(BANCA_INICIAL + profit):>12}\n"
-            f"{'ROI:':<12}{f'+{roi:.2f}%':>12}</pre>\n\n"
+            f"{'Simulado:':<12}{cop(BANCA_INICIAL + profit):>12}\n"
+            f"{'ROI Sim:':<12}{f'+{roi:.2f}%':>12}\n"
+            f"{'Estresado:':<12}{cop(BANCA_INICIAL + stressed_profit):>12}\n"
+            f"{'ROI Real*:':<12}{f'+{roi_st:.2f}%':>12}</pre>\n\n"
             f"<b>Actividad</b>\n"
-            f"\u00b7 Total: <b>{len(rows)}</b> apuestas\n"
-            f"\u00b7 \U0001F504 Abiertas: <b>{abiertas}</b> | \u2705 Cerradas: <b>{cerradas}</b>\n"
-            f"<blockquote>Actualizado {time_str} UTC-5</blockquote>"
+            f"\u00b7 Total: <b>{len(rows)}</b> | \U0001F504 {abiertas} | \u2705 {cerradas}\n"
+            f"<blockquote>*Estresado descuenta 15% por slippage.\nActualizado {time_str} UTC-5</blockquote>"
         )
 
     if cmd == "/estado":
@@ -192,7 +220,7 @@ def handle_command(cmd):
             f"<b>\u00daltimo evento</b>\n"
             f"\u00b7 {sport_icon(dep)} {last.get('evento', 'N/A')} (<i>{dep}</i>)\n"
             f"\u00b7 {st_ico} {last.get('estado', 'SIMULADA')} \u00b7 {last.get('timestamp_co', '')[-8:-3]}\n"
-            f"<blockquote>Escaneo autom\u00e1tico cada 2 horas</blockquote>"
+            f"<blockquote>Motor V4 activo cada 2 horas</blockquote>"
         )
 
     if cmd == "/hoy":
@@ -218,27 +246,27 @@ def handle_command(cmd):
 
     if cmd == "/ml":
         n = len(rows)
-        scores = [float(r["ml_score"]) for r in rows if r.get("ml_score")]
         margins = [float(r["margen_pct"]) for r in rows if r.get("margen_pct")]
-        avg_s = sum(scores) / len(scores) if scores else 0
+        clvs = [float(r["clv_pct"]) for r in rows if r.get("clv_pct") not in (None, "")]
         avg_m = sum(margins) / len(margins) if margins else 0
-        pct = min(int((n / ML_TARGET) * 100), 100)
-        rem = max(ML_TARGET - n, 0)
-        eta = f"~{max(1, rem // 4)} d\u00edas (4/d\u00eda)" if rem else "Listo para entrenar"
+        avg_clv = sum(clvs) / len(clvs) if clvs else 0.0
+        pct = min(int((n / CLV_TARGET) * 100), 100)
+        rem = max(CLV_TARGET - n, 0)
+        veredicto = "\U0001F7E2 Ventaja CLV positiva" if avg_clv > 0 else "\U0001F7E1 Recolectando se\u00f1al CLV"
         return (
-            f"\U0001F9E0 <b>ML SCORE \u00b7 DATASET</b>\n{DIV}\n"
-            f"<pre>{'Muestras:':<12}{f'{n} / {ML_TARGET}':>12}\n"
-            f"{'Progreso:':<12}{f'{progress(n, ML_TARGET)} {pct}%':>12}\n"
-            f"{'Score prom:':<12}{f'{avg_s:.2f}':>12}\n"
+            f"\U0001F9E0 <b>ESTAD\u00cdSTICA &amp; CLV (V4)</b>\n{DIV}\n"
+            f"<pre>{'Muestras:':<12}{f'{n} / {CLV_TARGET}':>12}\n"
+            f"{'Progreso:':<12}{f'{progress(n, CLV_TARGET)} {pct}%':>12}\n"
+            f"{'CLV Prom:':<12}{f'{avg_clv:+.2f}%':>12}\n"
             f"{'Margen:':<12}{f'{avg_m:.2f}%':>12}</pre>\n"
-            f"<blockquote>Faltan {rem} muestras para RandomForest.\nETA: {eta}</blockquote>"
+            f"<blockquote>{veredicto}\nML apagado hasta 200+ muestras (anti-overfit).\nFaltan {rem} para corte CLV.</blockquote>"
         )
 
     return "\u2753 Comando no reconocido. Escribe /ayuda"
 
 def main():
     threading.Thread(target=start_health_server, daemon=True).start()
-    print("Bot V3 Institucional activo 24/7...")
+    print("Bot V4 Cuantitativo activo 24/7...")
     offset = 0
     while True:
         try:

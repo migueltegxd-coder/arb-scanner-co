@@ -9,7 +9,11 @@ TG_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"].strip()
 LEDGER_FILE = "sim_ledger.csv"
 MAX_PER_BOOK_PER_BET_COP = 15000
 BETS_PER_BLOCK = 2
-MIN_MARGIN_PCT = 1.0
+MIN_MARGIN_PCT = 1.5
+MAX_MARGIN_PCT = 5.0
+MIN_HOURS = 1.5
+MAX_HOURS = 12.0
+MIN_BOOKS = 6
 ROUND_STEP = 500
 CO_TZ = timezone(timedelta(hours=-5))
 DIV = "\u2500" * 25
@@ -22,6 +26,7 @@ FIELDNAMES = [
     "casa_2", "sel_2", "cuota_2", "stake_2_cop",
     "margen_pct", "ganancia_neta_cop",
     "horas_al_inicio", "num_casas", "ml_score", "estado",
+    "cuota_cierre_1", "clv_pct",
 ]
 
 def cop(val) -> str:
@@ -63,13 +68,49 @@ def read_ledger():
         reader = csv.DictReader(f)
         if not reader.fieldnames or "ml_score" not in reader.fieldnames:
             return []
-        return list(reader)
+        rows = []
+        for r in reader:
+            r.setdefault("cuota_cierre_1", "")
+            r.setdefault("clv_pct", "")
+            rows.append({k: r.get(k, "") for k in FIELDNAMES})
+        return rows
 
 def write_ledger(rows):
     with open(LEDGER_FILE, mode="w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
         writer.writeheader()
         writer.writerows(rows)
+
+def update_clv_from_events(rows, events):
+    ev_map = {ev["id"]: ev for ev in events}
+    changed = False
+    for row in rows:
+        if row.get("estado") != "SIMULADA":
+            continue
+        ev = ev_map.get(row.get("event_id"))
+        if not ev:
+            continue
+        sel_1 = row.get("sel_1")
+        prices = []
+        pinnacle_price = None
+        for bm in ev.get("bookmakers", []):
+            for mkt in bm.get("markets", []):
+                if mkt["key"] != "h2h":
+                    continue
+                for out in mkt["outcomes"]:
+                    if out["name"] == sel_1:
+                        p = float(out["price"])
+                        prices.append(p)
+                        if "pinnacle" in bm["title"].lower():
+                            pinnacle_price = p
+        ref_odd = pinnacle_price or (sum(prices) / len(prices) if prices else None)
+        if ref_odd and row.get("cuota_1"):
+            c1 = float(row["cuota_1"])
+            clv = round(((c1 / ref_odd) - 1.0) * 100, 2)
+            row["cuota_cierre_1"] = round(ref_odd, 3)
+            row["clv_pct"] = clv
+            changed = True
+    return changed
 
 def settle_closed_bets(rows, now_co):
     changed = False
@@ -87,21 +128,20 @@ def settle_closed_bets(rows, now_co):
                 prof = int(float(row.get("ganancia_neta_cop", 0)))
                 dep = row.get("deporte", "Deporte")
                 roi = (acc_profit / 60000) * 100
+                clv_txt = f"{row['clv_pct']}%" if row.get("clv_pct") != "" else "N/A"
                 send_telegram(
                     f"\u2705 <b>APUESTA CERRADA</b> \u00b7 #{idx:03d}\n{DIV}\n"
                     f"{sport_icon(dep)} <b>{row.get('evento')}</b>\n"
                     f"<i>{dep}</i> \u00b7 {block_tag(row.get('bloque', ''))}\n\n"
                     f"<pre>{'Inversi\u00f3n:':<12}{cop(inv):>12}\n"
-                    f"{'Retorno:':<12}{cop(inv + prof):>12}\n"
-                    f"{'Ganancia:':<12}{'+' + cop(prof):>12}</pre>\n\n"
+                    f"{'Ganancia:':<12}{'+' + cop(prof):>12}\n"
+                    f"{'CLV Cierre:':<12}{clv_txt:>12}</pre>\n\n"
                     f"\U0001F4C8 Banca: <b>{cop(60000 + acc_profit)}</b> (<b>+{roi:.2f}%</b>)\n"
                     f"<blockquote>\u2705 Capital y ganancia liberados</blockquote>"
                 )
         except Exception as e:
             print(f"[SETTLE ERR] {e}")
-    if changed:
-        write_ledger(rows)
-    return rows
+    return changed
 
 def round_cop(val: float) -> int:
     return max(ROUND_STEP, int(round(val / ROUND_STEP) * ROUND_STEP))
@@ -112,13 +152,24 @@ def main():
     now_str = now_co.strftime("%Y-%m-%d %H:%M:%S")
     current_block = "MANANA" if now_co.hour < 12 else "TARDE"
 
-    rows = settle_closed_bets(read_ledger(), now_co)
+    rows = read_ledger()
+    settled_changed = settle_closed_bets(rows, now_co)
+
+    resp = requests.get(URL, params=PARAMS, timeout=20)
+    resp.raise_for_status()
+    events = resp.json()
+    remaining = resp.headers.get("x-requests-remaining", "?")
+
+    clv_changed = update_clv_from_events(rows, events)
+
     seen_events = {r["event_id"] for r in rows}
     acc_profit = sum(int(float(r.get("ganancia_neta_cop", 0))) for r in rows)
     block_count = sum(1 for r in rows if r.get("fecha_co") == today_str and r.get("bloque") == current_block)
     slots_left = BETS_PER_BLOCK - block_count
 
     if slots_left <= 0:
+        if settled_changed or clv_changed:
+            write_ledger(rows)
         if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
             send_telegram(
                 f"\U0001F7E1 <b>L\u00cdMITE DE BLOQUE</b>\n{DIV}\n"
@@ -126,11 +177,6 @@ def main():
                 f"<blockquote>\U0001F3E6 Acumulado: +{cop(acc_profit)}</blockquote>"
             )
         return
-
-    resp = requests.get(URL, params=PARAMS, timeout=20)
-    resp.raise_for_status()
-    events = resp.json()
-    remaining = resp.headers.get("x-requests-remaining", "?")
 
     candidates = []
     now_utc = datetime.now(timezone.utc)
@@ -141,6 +187,18 @@ def main():
             continue
         bookmakers = ev.get("bookmakers", [])
         num_books = len(bookmakers)
+        if num_books < MIN_BOOKS:
+            continue
+
+        try:
+            commence = datetime.fromisoformat(ev["commence_time"].replace("Z", "+00:00"))
+            hours_to_start = round((commence - now_utc).total_seconds() / 3600, 2)
+        except Exception:
+            continue
+
+        if not (MIN_HOURS <= hours_to_start <= MAX_HOURS):
+            continue
+
         best = {}
         for bm in bookmakers:
             for mkt in bm.get("markets", []):
@@ -159,7 +217,7 @@ def main():
         if inv_sum >= 1.0:
             continue
         margin_pct = ((1 / inv_sum) - 1) * 100
-        if margin_pct < MIN_MARGIN_PCT:
+        if not (MIN_MARGIN_PCT <= margin_pct <= MAX_MARGIN_PCT):
             continue
 
         p1, p2 = (1 / d1["price"]) / inv_sum, (1 / d2["price"]) / inv_sum
@@ -169,13 +227,7 @@ def main():
         if net_profit <= 0:
             continue
 
-        try:
-            commence = datetime.fromisoformat(ev["commence_time"].replace("Z", "+00:00"))
-            hours_to_start = round(max((commence - now_utc).total_seconds() / 3600, 0.0), 2)
-        except Exception:
-            hours_to_start = 12.0
-
-        time_factor = 1.25 if 1.0 <= hours_to_start <= 24.0 else 0.90
+        time_factor = 1.25 if 3.0 <= hours_to_start <= 10.0 else 1.0
         ml_score = round(margin_pct * time_factor * min(num_books / 10.0, 1.50), 3)
 
         candidates.append({
@@ -187,6 +239,7 @@ def main():
             "margen_pct": round(margin_pct, 2), "ganancia_neta_cop": net_profit,
             "horas_al_inicio": hours_to_start, "num_casas": num_books,
             "ml_score": ml_score, "estado": "SIMULADA",
+            "cuota_cierre_1": d1["price"], "clv_pct": 0.0,
         })
 
     candidates.sort(key=lambda x: x["ml_score"], reverse=True)
@@ -212,10 +265,10 @@ def main():
             f"{'Acumulado:':<12}{'+' + cop(acc_profit):>12}</pre>\n\n"
             f"\u00b7 Margen: <b>{row['margen_pct']}%</b> \u26a1 | Score: <b>{row['ml_score']}</b> \U0001F3AF\n"
             f"\u00b7 Casas: <b>{row['num_casas']}</b> \U0001F3E6 | API: {remaining} \U0001F50B\n"
-            f"<blockquote>\U0001F504 SIMULADA \u00b7 Cierra 3h tras el inicio</blockquote>"
+            f"<blockquote>\U0001F504 V4 Zona Segura (1.5\u20135.0%) \u00b7 CLV activo</blockquote>"
         )
 
-    if selected:
+    if selected or settled_changed or clv_changed:
         write_ledger(rows)
 
 if __name__ == "__main__":
