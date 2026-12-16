@@ -51,6 +51,26 @@ def devig_power(cuotas):
     k = (lo + hi) / 2
     return [qi ** k for qi in q]
 
+def devig_shin(cuotas):
+    """Metodo de Shin (Python puro), referencia principal del Devig Dual."""
+    q = [1.0 / c for c in cuotas]
+    B = sum(q)
+    if B <= 1.0:
+        return [qi / B for qi in q]
+
+    def probs(z):
+        return [((z * z + 4 * (1 - z) * qi * qi / B) ** 0.5 - z) / (2 * (1 - z)) for qi in q]
+    lo, hi = 0.0, 0.4
+    for _ in range(60):
+        z = (lo + hi) / 2
+        if sum(probs(z)) > 1.0:
+            lo = z
+        else:
+            hi = z
+    p = probs((lo + hi) / 2)
+    t = sum(p)
+    return [x / t for x in p]
+
 def sport_icon(dep: str) -> str:
     d = (dep or "").lower()
     if any(k in d for k in ("soccer", "liga", "premier", "champions", "serie a", "bundesliga", "mls", "cup", "f\u00fatbol")):
@@ -102,6 +122,11 @@ def scan_ev_picks(min_odd, max_odd, min_ev=2.0):
         bms = ev.get("bookmakers", [])
         if len(bms) < 6:
             continue
+        try:  # nunca cuotas en vivo: 'upcoming' incluye eventos ya empezados
+            if datetime.fromisoformat(ev["commence_time"].replace("Z", "+00:00")) <= datetime.now(timezone.utc):
+                continue
+        except Exception:
+            continue
         prices_by_out, best_by_out, pin_by_out = {}, {}, {}
         for bm in bms:
             is_pin = "pinnacle" in bm["title"].lower()
@@ -121,13 +146,15 @@ def scan_ev_picks(min_odd, max_odd, min_ev=2.0):
         names = list(prices_by_out.keys())
         use_pin = len(pin_by_out) == len(names)
         ref_odds = [pin_by_out[n] for n in names] if use_pin else [sum(prices_by_out[n]) / len(prices_by_out[n]) for n in names]
-        fair_probs = dict(zip(names, devig_power(ref_odds)))
+        fair_probs = dict(zip(names, devig_shin(ref_odds)))      # Shin: referencia principal
+        power_probs = dict(zip(names, devig_power(ref_odds)))    # Power: stress-test
 
         best_ev_for_ev = None
         for name, (best_odd, book) in best_by_out.items():
             p_fair = fair_probs[name]
             ev_pct = ((p_fair * best_odd) - 1.0) * 100
-            if min_odd <= best_odd <= max_odd and ev_pct >= min_ev:
+            ev_power = ((power_probs[name] * best_odd) - 1.0) * 100
+            if min_odd <= best_odd <= max_odd and ev_pct >= min_ev and ev_power > 0:
                 item = {
                     "event_id": ev["id"],
                     "evento": f"{ev['home_team']} vs {ev['away_team']}",
@@ -149,9 +176,9 @@ def get_risky_value_bets():
     if err:
         return err
     if not picks:
-        return f"\U0001F4ED <b>SIN +EV REALES</b>\n{DIV}\nSin cuotas 2.10\u20134.50 con +EV tras Devig Power.\n<blockquote>\U0001F50B Cr\u00e9ditos API: {remaining}</blockquote>"
+        return f"\U0001F4ED <b>SIN +EV REALES</b>\n{DIV}\nSin cuotas 2.10\u20134.50 con +EV tras Devig Dual (Shin + Power).\n<blockquote>\U0001F50B Cr\u00e9ditos API: {remaining}</blockquote>"
 
-    lines = [f"\u26a0\ufe0f <b>TOP 3 +EV \u00b7 DEVIG POWER</b>\n{DIV}\n<i>Kelly 0.25x (tope 3% banca)</i>\n"]
+    lines = [f"\u26a0\ufe0f <b>TOP 3 +EV \u00b7 DEVIG DUAL</b>\n{DIV}\n<i>Kelly 0.25x (tope 3% banca)</i>\n"]
     for i, p in enumerate(picks[:3], 1):
         kelly_full = ((p["cuota"] * p["p_fair"]) - 1.0) / (p["cuota"] - 1.0)
         stake = max(1000, int(round((BANCA_INICIAL * min(max(kelly_full * 0.25, 0.0), 0.03)) / 500) * 500))
@@ -211,7 +238,7 @@ def handle_command(cmd):
             f"\u00b7 Banca prueba: <b>$60.000 COP</b>\n"
             f"\u00b7 Cupo diario: <b>4 apuestas</b> (\U0001F7E0 2 + \U0001F7E3 2)\n"
             f"\u00b7 Zona segura arb: <b>1.5% \u2013 5.0%</b> (1.5h\u201312h)\n"
-            f"\u00b7 +EV Simple: <b>Devig Power</b> + <b>Kelly 0.25x</b>\n"
+            f"\u00b7 +EV Simple: <b>Devig Dual</b> (Shin + filtro Power) + <b>Kelly 0.25x</b>\n"
             f"\u00b7 Combinada: <b>2 patas +EV</b> (1.60\u20132.50, $1.000)\n"
             f"<blockquote>Validaci\u00f3n por CLV antes de dinero real.</blockquote>"
         )
@@ -219,12 +246,12 @@ def handle_command(cmd):
     if cmd in ("/start", "/ayuda", "/help"):
         return (
             f"\U0001F916 <b>ARB SCANNER CO \u00b7 V4</b>\n{DIV}\n"
-            f"Terminal cuantitativa (CLV + Devig Power).\n\n"
+            f"Terminal cuantitativa (CLV + Devig Dual Shin/Power).\n\n"
             f"\U0001F4CA /estado \u2014 Cupos de hoy y \u00faltimo evento\n"
             f"\U0001F4B0 /banca \u2014 Saldo, ROI y stress-test slippage\n"
             f"\U0001F4C5 /hoy \u2014 Detalle por deporte de hoy\n"
             f"\U0001F9E0 /ml \u2014 M\u00e9tricas CLV y avance de muestra\n"
-            f"\u26a0\ufe0f /riesgo \u2014 Top 3 +EV (Devig Power + Kelly)\n"
+            f"\u26a0\ufe0f /riesgo \u2014 Top 3 +EV (Devig Dual + Kelly)\n"
             f"\U0001F525 /combinada \u2014 Parlay 2 patas +EV ($1.000)\n"
             f"\U0001F4DC /reglas \u2014 Par\u00e1metros V4"
         )
