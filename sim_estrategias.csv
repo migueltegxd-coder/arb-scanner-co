@@ -1,2 +1,6 @@
 fecha_co,ts_utc,estrategia,familia,event_id,evento,deporte,commence,sel,casa,cuota,p_fair,p_power,fair_odd,ev_pct,ev_power,min_cuota,stake,fair_cierre,clv_pct,ts_cierre,estado,resultado
-2026-12-17,2026-12-17T07:49:25+00:00,E2,VALUE,8be5c07b8fbafa3b87b636b099cef26b,Al-Riyadh vs Al-Ittihad,Saudi Pro League,2026-12-17T14:45:00Z,Al-Ittihad,Unibet (SE),1.53,0.6667,0.673,1.5,2.0,2.97,1.523,1000,1.518,0.79,2026-12-17T08:15:52+00:00,ABIERTA,
+2026-12-17,2026-12-17T07:49:25+00:00,E2,VALUE,8be5c07b8fbafa3b87b636b099cef26b,Al-Riyadh vs Al-Ittihad,Saudi Pro League,2026-12-17T14:45:00Z,Al-Ittihad,Unibet (SE),1.53,0.6667,0.673,1.5,2.0,2.97,1.523,1000,1.518,0.79,2026-12-17T08:15:52+00:00,CLV_CERRADO,
+2026-12-17,2026-12-17T15:06:44+00:00,E2,VALUE,b719059f4bf56519709c9725f1677297,Ilves vs KooKoo,Liiga,2026-12-17T16:30:00Z,Ilves,LeoVegas (SE),1.38,0.8103,0.8208,1.234,11.82,13.28,1.253,2000,,,,ABIERTA,
+2026-12-17,2026-12-17T15:06:44+00:00,E3,VALUE,a426caed18c1480862e5f5e2e01f8a48,Kärpät vs Kiekko-Espoo,Liiga,2026-12-17T16:30:00Z,Kärpät,Coolbet,2.36,0.556,0.5574,1.799,31.21,31.54,1.826,2000,,,,ABIERTA,
+2026-12-17,2026-12-17T15:06:44+00:00,E3,VALUE,edc9df3eea34a4b50434d6a8ff68ddc1,Ketterä vs JoKP,Mestis,2026-12-17T16:30:00Z,Ketterä,1xBet,3.06,0.4186,0.4156,2.389,28.1,27.18,2.425,2000,,,,ABIERTA,
+2026-12-17,2026-12-17T15:06:44+00:00,E5,E5,a426caed18c1480862e5f5e2e01f8a48+edc9df3eea34a4b50434d6a8ff68ddc1,Kärpät vs Kiekko-Espoo + Ketterä vs JoKP,Liiga + Mestis,2026-12-17T16:30:00Z,Kärpät | Ketterä,Coolbet | 1xBet,7.22,0.2327,,4.297,68.08,67.29,4.361,1000,,,,ABIERTA,
